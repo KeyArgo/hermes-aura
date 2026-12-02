@@ -2259,10 +2259,13 @@
       savedReducedMotion = cfg.reduced_motion;
       setReducedMotion(reducedMotionWanted());
     }
-    if (typeof cfg.intensity === 'number' && !draggingIntensity) {
+    // A slider the user just let go of stays theirs until its POST is
+    // answered: an older value echoed by the server in that gap must not snap
+    // it back, or the debounced POST would then save the old value.
+    if (typeof cfg.intensity === 'number' && !draggingIntensity && !intensityPostTimer && !intensityPostsInFlight) {
       setIntensityUI(clamp(cfg.intensity, 0, 1));
     }
-    if (typeof cfg.opacity === 'number' && !draggingOpacity) {
+    if (typeof cfg.opacity === 'number' && !draggingOpacity && !opacityPostTimer && !opacityPostsInFlight) {
       setOpacityUI(clamp(cfg.opacity, 0, 1));
     }
     if (typeof cfg.auto_preset === 'boolean') setAutoPresetUI(cfg.auto_preset);
@@ -2459,20 +2462,26 @@
   }
 
   let intensityPostTimer = null;
+  let intensityPostsInFlight = 0;
   function scheduleIntensityPost() {
     if (intensityPostTimer) clearTimeout(intensityPostTimer);
     intensityPostTimer = setTimeout(() => {
       intensityPostTimer = null;
-      postControl({ intensity: Number(state.userIntensity.toFixed(3)) });
+      intensityPostsInFlight += 1;
+      postControl({ intensity: Number(state.userIntensity.toFixed(3)) })
+        .finally(() => { intensityPostsInFlight -= 1; });
     }, 180);
   }
 
   let opacityPostTimer = null;
+  let opacityPostsInFlight = 0;
   function scheduleOpacityPost() {
     if (opacityPostTimer) clearTimeout(opacityPostTimer);
     opacityPostTimer = setTimeout(() => {
       opacityPostTimer = null;
-      postControl({ opacity: Number(state.opacity.toFixed(3)) });
+      opacityPostsInFlight += 1;
+      postControl({ opacity: Number(state.opacity.toFixed(3)) })
+        .finally(() => { opacityPostsInFlight -= 1; });
     }, 180);
   }
 
@@ -2630,7 +2639,9 @@
     const st = await getJson('/api/state');
     if (st.ok && st.json) {
       if (typeof st.json.enabled === 'boolean') setEnabledUI(st.json.enabled);
-      if (typeof st.json.intensity === 'number') setIntensityUI(clamp(st.json.intensity, 0, 1));
+      if (typeof st.json.intensity === 'number' && !draggingIntensity && !intensityPostTimer && !intensityPostsInFlight) {
+        setIntensityUI(clamp(st.json.intensity, 0, 1));
+      }
       if (typeof st.json.mood === 'string' && MOODS.includes(st.json.mood)) {
         // Feed idle too: agent motion must start paused when the agent is idle
         // at load, and move when /api/state reports an active mood.
@@ -2655,6 +2666,9 @@
 
   window.__aura = {
     _getJson: getJson,
+    _dom: dom,
+    _applyConfig: applyConfig,
+    _bindControls: bindControls,
     _loadCatalog: loadCatalog,
     _catalog() { return { presets: catalog.presets.slice(), default: catalog.default }; },
     _setFetchTimeoutMs(ms) {
