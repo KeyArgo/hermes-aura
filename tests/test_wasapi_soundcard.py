@@ -174,4 +174,3 @@ def test_loopback_follows_a_default_output_change_while_the_old_device_plays(mon
         assert fake.opened == [OLD_DEFAULT, NEW_DEFAULT], fake.opened
     finally:
         cap.close()
-

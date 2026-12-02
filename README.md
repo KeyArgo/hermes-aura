@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/KeyArgo/hermes-aura/releases/tag/v1.0.0"><img alt="version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-2f6bff?style=flat-square"></a>
+  <a href="https://github.com/KeyArgo/hermes-aura/releases/tag/v1.0.3"><img alt="version 1.0.3" src="https://img.shields.io/badge/version-1.0.3-2f6bff?style=flat-square"></a>
   <a href="https://github.com/KeyArgo/hermes-aura/actions/workflows/tests.yml"><img alt="CI: all suites passing" src="https://github.com/KeyArgo/hermes-aura/actions/workflows/tests.yml/badge.svg"></a>
-  <img alt="desktop tests 132 passing" src="https://img.shields.io/badge/desktop%20tests-132%20passing-16a34a?style=flat-square">
-  <img alt="python tests 489 passing" src="https://img.shields.io/badge/python%20tests-489%20passing-16a34a?style=flat-square">
+  <img alt="625 tests passing on Linux" src="https://img.shields.io/badge/linux%20tests-625%20passing-16a34a?style=flat-square">
+  <img alt="596 tests passing on Windows 11" src="https://img.shields.io/badge/windows%20tests-596%20passing-16a34a?style=flat-square">
   <img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-a855f7?style=flat-square">
   <img alt="Hermes Agent 0.22.5 or newer" src="https://img.shields.io/badge/hermes%20agent-%E2%89%A5%200.22.5-7c3aed?style=flat-square">
-  <img alt="Linux, PipeWire or PulseAudio" src="https://img.shields.io/badge/platform-linux%20%C2%B7%20pipewire-0284c7?style=flat-square">
+  <img alt="Linux (PipeWire or PulseAudio) and Windows (WASAPI)" src="https://img.shields.io/badge/platform-linux%20%C2%B7%20windows-0284c7?style=flat-square">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square">
   <img alt="Node 18 or newer" src="https://img.shields.io/badge/node-18%2B-5fa04e?style=flat-square">
 </p>
@@ -23,9 +23,9 @@
 
 <h3 align="center">A film beside your work, and an app that breathes with your audio.</h3>
 
-<p align="center"><i>Applies to v1.0.0 · revised 2026-11-19 · <a href="VERIFY.md">what was verified, and how</a></i></p>
+<p align="center"><i>Applies to v1.0.3 · revised 2026-12-02 · <a href="VERIFY.md">what was verified, and how</a></i></p>
 
-Aura turns Hermes Desktop into a room you can live in. Put any film, lecture or playlist in the
+Aura is a music visualizer and film pane for Hermes Desktop, on Linux and Windows. It turns Hermes Desktop into a room you can live in. Put any film, lecture or playlist in the
 right-hand pane and keep working; switch the film off and the same audio drives a MilkDrop-compatible
 visualiser in that pane, on the Aura page, or in the watch window. The full-window visual returns
 when Hermes ships a backdrop area (#155903). It listens to what the machine is already playing —
@@ -259,7 +259,7 @@ cannot start, Aura shows an accent-only fallback.
 
 | Area | Status |
 |---|---|
-| Audio capture | **Linux** (PipeWire / PulseAudio monitor) — tested. Windows (WASAPI) is implemented but unproven on real hardware; macOS needs a virtual audio device. Treat Aura as Linux-first. |
+| Audio capture | **Linux** (PipeWire / PulseAudio monitor) — tested. **Windows 11** (WASAPI loopback) — tested. macOS needs a virtual audio device. |
 | YouTube | Embeds play only when the uploader allows it. Aura detects the refusal and skips the episode; it cannot play a video that forbids embedding. |
 | Netflix, Disney+, most streaming services | **Not possible** — their players refuse to be framed (DRM + `X-Frame-Options`). Aura offers "open in browser" instead. |
 | Plex | Not built. A direct stream URL works; the server integration is not written. |
@@ -309,11 +309,10 @@ themselves when the machine is too loaded to sample reliably rather than reporti
 
 ## Status
 
-Pre-release. `SPIKES.md` records what was actually measured; `CONTRACT.md` is the wire contract between
+Released: in the Hermes plugin catalog since 1.0.0; the current catalog version is 1.0.3. `SPIKES.md` records what was actually measured; `CONTRACT.md` is the wire contract between
 the capture server, the page, the desktop half and the agent hooks.
 
-_This README applies to plugin version 1.0.0; revised 2026-11-19
-(listen lane: audio channel, radio, `aura_listen`, REVamp card, catalog link + Hermes Radio)._
+_This README applies to plugin version 1.0.3; revised 2026-12-02._
 
 ## Licences
 
