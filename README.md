@@ -9,7 +9,7 @@
   <img alt="python tests 489 passing" src="https://img.shields.io/badge/python%20tests-489%20passing-16a34a?style=flat-square">
   <img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-a855f7?style=flat-square">
   <img alt="Hermes Agent 0.22.5 or newer" src="https://img.shields.io/badge/hermes%20agent-%E2%89%A5%200.22.5-7c3aed?style=flat-square">
-  <img alt="Linux, PipeWire or PulseAudio" src="https://img.shields.io/badge/platform-linux%20%C2%B7%20pipewire-0284c7?style=flat-square">
+  <img alt="Linux, macOS and Windows" src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-0284c7?style=flat-square">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square">
   <img alt="Node 18 or newer" src="https://img.shields.io/badge/node-18%2B-5fa04e?style=flat-square">
 </p>
