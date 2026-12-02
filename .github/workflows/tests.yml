@@ -106,6 +106,38 @@ jobs:
       # prove as well as what it did.
       - run: python -m pytest tests/integration tests/e2e/test_viz_e2e.py tests/e2e/test_display_controls_e2e.py tests/e2e/test_visible_on_screen_e2e.py tests/e2e/test_webgl_context_restore_e2e.py -q -rs -p no:cacheprovider
 
+  macos-capture:
+    # A real Mac runner: install BlackHole, route the system output to it,
+    # play a tone and read it back through Aura's macOS capture backend.
+    name: macOS system-audio capture (BlackHole)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip pyyaml
+      - name: install declared python deps
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys
+          import yaml
+          deps = yaml.safe_load(pathlib.Path("plugin.yaml").read_text(encoding="utf-8")).get("python_dependencies") or []
+          subprocess.check_call([sys.executable, "-m", "pip", "install", *deps])
+          PY
+      - name: install BlackHole and make it the default output
+        run: |
+          brew install --cask blackhole-2ch
+          brew install switchaudio-osx
+          sudo killall coreaudiod || true
+          sleep 5
+          SwitchAudioSource -a -t output
+          SwitchAudioSource -t output -s "BlackHole 2ch"
+          SwitchAudioSource -c -t output
+      - run: python tools/ci/macos_capture_check.py
+
   macos-install-smoke:
     name: install smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
