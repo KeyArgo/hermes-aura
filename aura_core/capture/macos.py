@@ -24,7 +24,8 @@ def _find_virtual_device(sd):
         devices = sd.query_devices()
     except Exception:  # noqa: BLE001
         return None
-    for index, dev in enumerate(devices if isinstance(devices, list) else []):
+    # sounddevice returns a DeviceList, which is a tuple, not a list.
+    for index, dev in enumerate(devices if isinstance(devices, (list, tuple)) else []):
         if not isinstance(dev, dict):
             continue
         name = str(dev.get("name", "")).lower()
