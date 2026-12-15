@@ -328,6 +328,8 @@ _This README applies to plugin version 1.0.3; revised 2026-12-02._
 MIT. Butterchurn (MIT) and a curated subset of butterchurn-presets; individual presets are credited in
 `THIRD_PARTY_NOTICES.md`. "MilkDrop-compatible" — not MilkDrop itself.
 
+> ⭐ **Enjoying Aura?** Star this repo on GitHub to help other Hermes Desktop users discover it in the Marketplace.
+
 ## More from the InovinLabs Hermes Suite
 
 All six plugins are live in the official Nous Hermes Plugin Catalog — local-first, privacy-first, zero telemetry. Browse the full hub at **[keyargo.github.io/hermes-suite](https://keyargo.github.io/hermes-suite/)**.
