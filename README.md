@@ -39,6 +39,15 @@ system loopback, never the microphone — and nothing leaves the computer: no ac
 ## See it
 
 <p align="center">
+  <img src="assets/screenshots/01-aura-movie-player.png" alt="Aura movie player inside Hermes Desktop" width="49%">
+  <img src="assets/screenshots/02-aura-poster-library.png" alt="Aura poster library shelf" width="49%">
+</p>
+<p align="center">
+  <img src="assets/screenshots/03-aura-living-backdrop.png" alt="Aura living MilkDrop backdrop behind Hermes Desktop chat" width="98%">
+</p>
+
+
+<p align="center">
   <img src="assets/visualiser-tokamak-witchery.jpg" alt="Aura's visualiser rendering the tokamak witchery preset" width="49%">
   <img src="assets/visualiser-spiral-movement.jpg" alt="Aura's visualiser rendering the spiral movement preset" width="49%">
 </p>
