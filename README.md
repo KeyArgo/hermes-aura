@@ -1,6 +1,10 @@
 <p align="center">
-  <img src="assets/hero.svg" alt="Aura — a film in the pane, and an app that breathes with your audio" width="100%">
+  <img src="assets/catalog/banner.png" alt="Aura — Docked Films & 140 MilkDrop Visuals" width="100%"/>
 </p>
+
+<h1 align="center">Aura</h1>
+
+<p align="center"><em>Docked YouTube & MP4 film pane plus 140 MilkDrop / Butterchurn WebGL visuals driven by system loopback. Local and private.</em></p>
 
 <p align="center">
   <a href="https://github.com/KeyArgo/hermes-aura/releases/tag/v1.0.3"><img alt="version 1.0.3" src="https://img.shields.io/badge/version-1.0.3-2f6bff?style=flat-square"></a>
