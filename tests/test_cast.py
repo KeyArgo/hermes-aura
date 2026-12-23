@@ -493,13 +493,23 @@ def _fake_pychromecast(casts_spec, fast=True):
         calls.append(("discover", timeout))
         return casts, _FakeBrowser(calls)
 
-    def discover_chromecasts(timeout=None):
-        calls.append(("discover_fast", timeout))
-        return [cast.cast_info for cast in casts], _FakeBrowser(calls)
+    class FakeCastBrowser:
+        def __init__(self, listener, zc):
+            self.devices = {cast.cast_info.uuid: cast.cast_info for cast in casts}
+
+        def start_discovery(self):
+            calls.append(("discover_browser",))
+
+        def stop_discovery(self):
+            calls.append(("stop_discovery",))
 
     attrs = {"get_chromecasts": get_chromecasts, "APP_DASHCAST": "84912283", "casts": casts}
     if fast:
-        attrs["discover_chromecasts"] = discover_chromecasts
+        attrs["discovery"] = types.SimpleNamespace(
+            CastBrowser=FakeCastBrowser,
+            SimpleCastListener=lambda cb: cb,
+            create_zeroconf=lambda: object(),
+        )
     pc = types.SimpleNamespace(**attrs)
     return pc, DashCastController, calls
 
@@ -517,7 +527,7 @@ def test_cast_discover_filters_audio_and_maps_fields(live, monkeypatch):
     tv = next(d for d in result["devices"] if d["id"] == "tv-1")
     assert tv == {"id": "tv-1", "name": "Living Room TV", "model": "Chromecast",
                   "manufacturer": "Google", "host": "192.168.4.44", "type": "cast"}
-    assert ("discover_fast", 0.1) in calls, "discovery did not use the requested timeout"
+    assert ("discover_browser",) in calls, "discovery did not use the non-connecting browser"
     assert ("stop_discovery",) in calls
 
 
@@ -528,6 +538,7 @@ def test_cast_discover_falls_back_and_disconnects_legacy_clients(live, monkeypat
     monkeypatch.setattr(casting, "_load_pychromecast", lambda: (pc, dashcast))
     result = casting.discover(timeout=0.1)
     assert [d["id"] for d in result["devices"]] == ["tv-1"]
+    assert ("discover", 0.1) in calls
     assert ("disconnect", "tv-1") in calls, "a fallback discovery client was leaked"
     assert ("stop_discovery",) in calls
 
@@ -563,7 +574,7 @@ def test_cast_scan_endpoint_caches_devices(live, monkeypatch):
     assert body["ok"] is True
     assert body["error"] is None
     assert [d["id"] for d in body["devices"]] == ["sd-1"]
-    assert any(c[0] == "discover_fast" for c in calls)
+    assert any(c[0] == "discover_browser" for c in calls)
     # The loopback status now carries the cached list.
     status, payload = http_call(live["port"], "GET", "/api/cast", token=live["token"])
     cached = json_body(payload)

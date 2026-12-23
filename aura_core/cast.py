@@ -235,18 +235,22 @@ def _cast_dict(info: Any) -> dict | None:
 def _discover_infos(pc: Any, timeout: float) -> tuple[list, Any]:
     """Discover CastInfo records without connecting.
 
-    pychromecast 14 ships ``discover_chromecasts(timeout=...)``, which is what
-    ``get_chromecasts`` itself calls (with the fixed default timeout). Prefer
-    it so the timeout is real and no client connection is created; fall back to
-    ``get_chromecasts`` and disconnect every object it built.
+    Uses pychromecast's CastBrowser directly (what
+    ``discover_chromecasts(timeout=...)`` wraps; that helper is deprecated and
+    logs a line per call). Falls back to ``get_chromecasts`` plus a disconnect
+    of every object it built when CastBrowser is not exposed.
     """
-    fast = getattr(pc, "discover_chromecasts", None)
-    if callable(fast):
-        try:
-            infos, browser = fast(timeout=float(timeout))
-            return list(infos or []), browser
-        except TypeError:
-            pass  # an older signature without a timeout keyword
+    discovery = getattr(pc, "discovery", None)
+    browser_cls = getattr(discovery, "CastBrowser", None)
+    listener_cls = getattr(discovery, "SimpleCastListener", None)
+    create_zc = getattr(discovery, "create_zeroconf", None)
+    if browser_cls is not None and listener_cls is not None and create_zc is not None:
+        browser = browser_cls(listener_cls(lambda *_args: None), create_zc())
+        browser.start_discovery()
+        # Wait the full window: devices answer at their own pace and the scan
+        # contract is "≤ timeout". Nothing is ever connected to.
+        time.sleep(max(0.0, float(timeout)))
+        return list(browser.devices.values()), browser
     casts, browser = pc.get_chromecasts(timeout=float(timeout))
     infos = []
     for cast in casts or []:

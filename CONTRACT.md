@@ -345,9 +345,10 @@ persisted: it dies with the server.
   - `GET /api/cast` → `{ok, enabled, port, code, url, urls, sender, devices, scanned_at,
     devices_error}`. `urls` has one entry per local IPv4 address, primary route first.
   - `POST /api/cast` `{enabled}` → start/stop the receiver (400 `bad_enabled`, 503 `bind_failed`).
-  - `POST /api/cast/scan` → mDNS discovery through `discover_chromecasts(timeout=3)` when
-    available (else `get_chromecasts` + disconnect of every object it built); display devices
-    only (`cast_type == "cast"`), cached for `/api/cast`.
+  - `POST /api/cast/scan` → mDNS discovery through pychromecast's `CastBrowser` for the
+    requested window (3 s; no connection is created; falls back to `get_chromecasts` +
+    disconnect when those classes are absent); display devices only
+    (`cast_type == "cast"`), cached for `/api/cast`.
   - `POST /api/cast/send` `{device: <uuid>, action: "start"|"stop"}` → launches DashCast with
     the receiver URL (`force=True`), quitting an already-running DashCast first so a new URL
     actually loads (pychromecast's `launch()` skips its callback when the app is active).
