@@ -163,7 +163,7 @@ firewall may be blocking the receiver: allow Hermes (its Python process) on loca
 **What runs on the screen matters.** The page needs **WebGL 2**:
 
 - Fire TV (Silk), phones, tablets, computers: fine.
-- Lenovo Smart Display 10: fine (60 fps at 960×540 in testing).
+- Lenovo Smart Display 10: fine (Butterchurn rendered non-black frames at ~25 fps at 960×540 with audio levels in a probe; Aura’s quality ladder lowers resolution if a preset needs it).
 - Original Chromecast dongles (Chrome 90 / Vivante GC1000) have only WebGL 1: the page opens and says
   that the screen cannot run Aura instead of drawing. Casting to *audio-only* Cast devices (speakers,
   clocks) is not offered.

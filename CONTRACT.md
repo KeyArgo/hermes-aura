@@ -354,9 +354,11 @@ persisted: it dies with the server.
     DashCast sends no reply to `load_url`, so success means the receiver reported the app active
     within 4 s; otherwise `send_failed`. Every pychromecast client opened for the request is
     disconnected before it returns. `start` requires the receiver on (409 `cast_off`).
-- DashCast opens the page on any Cast display; a receiver without WebGL 2 (measured: a
-  Chromecast reporting `Chromecast`, Chrome 90 / Vivante GC1000) shows the page's own message
-  instead of Aura.
+- DashCast opens the page on any Cast display. Measured on this LAN: a Chromecast reporting model
+  `Chromecast` (Chrome 90 / Vivante GC1000) has WebGL 1 only and shows the page's message instead
+  of Aura; a Lenovo Smart Display 10 (Android 8.1 / Chrome 90 / Adreno 506) has WebGL 2 and
+  rendered Butterchurn with Aura-shaped audio levels at ~25 fps at 960×540 (non-black pixels,
+  no GL errors).
 
 ### 13.3 Desktop UI and tests
 
