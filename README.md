@@ -157,7 +157,8 @@ Open **Settings → Plugins → Aura** (or the Aura page) and find **Cast to a s
 
 Cast is read-only by design: a screen showing Aura cannot change your settings or play anything, and
 the cast page has no controls. The receiver is off by default, binds an ephemeral port only while on,
-and needs the 8-character code for every data request.
+and needs the 8-character code for every data request. If the page never loads on the TV, your
+firewall may be blocking the receiver: allow Hermes (its Python process) on local networks.
 
 **What runs on the screen matters.** The page needs **WebGL 2**:
 
