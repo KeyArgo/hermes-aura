@@ -398,7 +398,7 @@ async def cast_send(request: Request) -> JSONResponse:
         body = {}
     if not isinstance(body, dict):
         return JSONResponse({"ok": False, "error": "body_must_be_object"}, status_code=400)
-    code, payload = await _off_loop(_forward_json, "/api/cast/send", body, 30.0)
+    code, payload = await _off_loop(_forward_json, "/api/cast/send", body, 45.0)
     return JSONResponse(payload, status_code=code)
 
 

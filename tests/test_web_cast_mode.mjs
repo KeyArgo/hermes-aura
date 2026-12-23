@@ -398,6 +398,15 @@ await record('a non-cast page keeps the original WebGL 2 fallback wording', asyn
   assert.match(snap.message, /WebGL 2 is unavailable here/)
 })
 
+await record('a cast page with no host audio says so instead of accent-only', async () => {
+  const page = await loadPage({ path: '/c/' + CODE, search: '', config: { capture: 'none' } })
+  const snap = page.snap()
+  assert.equal(snap.cast, true)
+  assert.equal(snap.fallbackReasons.includes('capture'), true)
+  assert.equal(snap.message, 'No system audio is available on the host — nothing to visualize.')
+  assert.doesNotMatch(snap.message, /accent-only/)
+})
+
 await record('a cast page shows the off message when Aura is paused on the host', async () => {
   const page = await loadPage({
     path: '/c/' + CODE, search: '',

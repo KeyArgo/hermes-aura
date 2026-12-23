@@ -7970,7 +7970,7 @@ function AuraCastRows(props) {
                 key: 'stop',
                 size: 'micro', variant: 'ghost',
                 'aria-label': 'Stop casting on ' + name,
-                disabled: Boolean(busy) || castingTo !== device.id,
+                disabled: Boolean(busy),
                 onClick: () => { void sendToDevice(device, 'stop') },
                 children: 'Stop'
               })

@@ -40,6 +40,7 @@ python_dependencies:
   # without this a macOS install starts capture and dies on ImportError.
   - 'numpy>=1.24,<3; sys_platform == "darwin"'
   # Cast sender (CONTRACT §13): lists Chromecast displays and sends the LAN
-  # receiver page to one through DashCast. Pure Python; the receiver URL works
-  # in any TV browser even where the sender is absent.
+  # receiver page to one through DashCast. Declared so a normal install can
+  # cast out of the box; the code imports it lazily and the receiver URL works
+  # in any TV browser even where it is absent.
   - 'pychromecast>=14,<15'

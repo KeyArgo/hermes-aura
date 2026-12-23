@@ -214,9 +214,9 @@ def sender_status() -> dict:
     return {"available": True, "reason": None}
 
 
-def _cast_dict(cast: Any) -> dict | None:
+def _cast_dict(info: Any) -> dict | None:
+    """Map one pychromecast CastInfo to the API device row, or None if audio-only."""
     try:
-        info = cast.cast_info
         cast_type = getattr(info, "cast_type", "") or ""
         if cast_type != "cast":
             return None  # audio-only devices (speakers, clocks) have no screen
@@ -232,6 +232,35 @@ def _cast_dict(cast: Any) -> dict | None:
         return None
 
 
+def _discover_infos(pc: Any, timeout: float) -> tuple[list, Any]:
+    """Discover CastInfo records without connecting.
+
+    pychromecast 14 ships ``discover_chromecasts(timeout=...)``, which is what
+    ``get_chromecasts`` itself calls (with the fixed default timeout). Prefer
+    it so the timeout is real and no client connection is created; fall back to
+    ``get_chromecasts`` and disconnect every object it built.
+    """
+    fast = getattr(pc, "discover_chromecasts", None)
+    if callable(fast):
+        try:
+            infos, browser = fast(timeout=float(timeout))
+            return list(infos or []), browser
+        except TypeError:
+            pass  # an older signature without a timeout keyword
+    casts, browser = pc.get_chromecasts(timeout=float(timeout))
+    infos = []
+    for cast in casts or []:
+        try:
+            infos.append(cast.cast_info)
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            cast.disconnect(timeout=0)
+        except Exception:  # noqa: BLE001
+            pass
+    return infos, browser
+
+
 def discover(timeout: float = DISCOVERY_TIMEOUT_S) -> dict:
     """Find Cast display devices on the LAN.
 
@@ -241,17 +270,16 @@ def discover(timeout: float = DISCOVERY_TIMEOUT_S) -> dict:
     pc, _ctrl = _load_pychromecast()
     if pc is None:
         return {"devices": [], "error": None, "sender": sender_status()}
-    casts = None
     browser = None
     try:
-        casts, browser = pc.get_chromecasts(timeout=float(timeout))
+        infos, browser = _discover_infos(pc, timeout)
     except Exception as exc:  # noqa: BLE001
         logger.debug("aura: cast discovery failed (%s)", type(exc).__name__)
         return {"devices": [], "error": "discovery_failed", "sender": sender_status()}
     devices = []
     try:
-        for cast in casts or []:
-            entry = _cast_dict(cast)
+        for info in infos or []:
+            entry = _cast_dict(info)
             if entry is not None:
                 devices.append(entry)
     finally:
@@ -281,7 +309,7 @@ def send(device_id: str, url: str, action: str = "start",
     pc, dashcast = _load_pychromecast()
     if pc is None:
         return {"ok": False, "error": "sender_unavailable"}
-    casts = None
+    casts = []
     browser = None
     try:
         casts, browser = pc.get_chromecasts(timeout=float(timeout))
@@ -320,11 +348,31 @@ def send(device_id: str, url: str, action: str = "start",
         # force=True bypasses the DashCast iframe wrapper: the receiver page is
         # a full-screen visualizer and does not need to be framed by anything.
         controller.load_url(url, force=True)
+        # DashCast sends no reply to load_url (a callback never fires), so
+        # report success once the receiver shows the app active; that at least
+        # catches a failed launch instead of always claiming success.
+        deadline = time.time() + 4.0
+        active = False
+        while time.time() < deadline:
+            status = getattr(target, "status", None)
+            if status is not None and getattr(status, "app_id", "") == dashcast_app:
+                active = True
+                break
+            time.sleep(0.1)
+        if not active:
+            return {"ok": False, "error": "send_failed"}
         return {"ok": True, "error": None}
     except Exception as exc:  # noqa: BLE001 - report, never raise into a request
         logger.debug("aura: cast send failed (%s)", type(exc).__name__)
         return {"ok": False, "error": "send_failed"}
     finally:
+        # One client per Cast/Stop request must not outlive it: an un-
+        # disconnected pychromecast client keeps a reconnect thread and socket.
+        for cast in casts or []:
+            try:
+                cast.disconnect(timeout=0)
+            except Exception:  # noqa: BLE001
+                pass
         if browser is not None:
             try:
                 browser.stop_discovery()

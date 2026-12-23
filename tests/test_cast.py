@@ -300,11 +300,18 @@ def test_cast_read_surface_and_read_only(live, monkeypatch):
     assert status == 200
     status, payload = http_call(port, "GET", "/healthz", token=code, host=host)
     assert status == 200
-    assert json_body(payload)["ok"] is True
+    health = json_body(payload)
+    assert health["ok"] is True
+    assert "pid" not in health and "version" not in health
     status, payload = http_call(port, "GET", "/api/state", token=code, host=host)
     assert status == 200
+    state = json_body(payload)
+    assert "audio_requests" not in state and "audio_request" not in state
     status, payload = http_call(port, "GET", "/api/presets", token=code, host=host)
     assert status == 200
+    # The film page is not part of the visualiser.
+    status, _ = http_call(port, "GET", "/player.html", token=code, host=host)
+    assert status == 404
 
     # Loopback-only routes do not exist on the LAN listener.
     for path in ("/api/window", "/api/player", "/api/window/bootstrap", "/api/cast"):
@@ -400,7 +407,7 @@ def test_cast_ws_bad_token_1008(live, monkeypatch):
 
 
 def test_cast_code_never_logged(live, monkeypatch, caplog):
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)
     info = cast_on(live, monkeypatch)
     port = info["port"]
     code = info["code"]
@@ -408,8 +415,14 @@ def test_cast_code_never_logged(live, monkeypatch, caplog):
     http_call(port, "GET", f"/c/{code}", host=host)
     http_call(port, "GET", f"/c/{code}x", host=host)  # an error path that names the URL
     http_call(port, "GET", f"/c/{code}", host=f"evil.example:{port}")
-    assert code not in caplog.text
-    assert code.lower() not in caplog.text.lower()
+    http_call(port, "GET", f"/c/{code}", host=host)
+    text = caplog.text
+    assert code not in text
+    assert code.lower() not in text.lower()
+    # The access log really did run (DEBUG), and it masked the path instead.
+    assert "/c/<code>" in text
+    # Neither does the ephemeral LAN port appear in the log.
+    assert f":{port}" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -447,6 +460,10 @@ class _FakeCast:
         self.status = types.SimpleNamespace(app_id="E8C28D3C")  # Backdrop
         self.calls.append(("quit", self.cast_info.uuid))
 
+    def disconnect(self, timeout=None):
+        self.disconnected = True
+        self.calls.append(("disconnect", self.cast_info.uuid))
+
 
 class _FakeBrowser:
     def __init__(self, calls):
@@ -456,7 +473,7 @@ class _FakeBrowser:
         self.calls.append(("stop_discovery",))
 
 
-def _fake_pychromecast(casts_spec):
+def _fake_pychromecast(casts_spec, fast=True):
     """A fake pychromecast module + DashCastController recording what was cast."""
     calls = []
     casts = [_FakeCast(_Info(**spec), calls) for spec in casts_spec]
@@ -468,14 +485,22 @@ def _fake_pychromecast(casts_spec):
         def load_url(self, url, force=False):
             self.loaded.append((url, force))
             calls.append(("load_url", url, force))
+            # The receiver app is now active on every fake device.
+            for cast in casts:
+                cast.status = types.SimpleNamespace(app_id="84912283")
 
     def get_chromecasts(timeout=None):
         calls.append(("discover", timeout))
         return casts, _FakeBrowser(calls)
 
-    pc = types.SimpleNamespace(
-        get_chromecasts=get_chromecasts, APP_DASHCAST="84912283", casts=casts
-    )
+    def discover_chromecasts(timeout=None):
+        calls.append(("discover_fast", timeout))
+        return [cast.cast_info for cast in casts], _FakeBrowser(calls)
+
+    attrs = {"get_chromecasts": get_chromecasts, "APP_DASHCAST": "84912283", "casts": casts}
+    if fast:
+        attrs["discover_chromecasts"] = discover_chromecasts
+    pc = types.SimpleNamespace(**attrs)
     return pc, DashCastController, calls
 
 
@@ -492,6 +517,18 @@ def test_cast_discover_filters_audio_and_maps_fields(live, monkeypatch):
     tv = next(d for d in result["devices"] if d["id"] == "tv-1")
     assert tv == {"id": "tv-1", "name": "Living Room TV", "model": "Chromecast",
                   "manufacturer": "Google", "host": "192.168.4.44", "type": "cast"}
+    assert ("discover_fast", 0.1) in calls, "discovery did not use the requested timeout"
+    assert ("stop_discovery",) in calls
+
+
+def test_cast_discover_falls_back_and_disconnects_legacy_clients(live, monkeypatch):
+    pc, dashcast, calls = _fake_pychromecast([
+        {"uuid": "tv-1", "name": "Living Room TV"},
+    ], fast=False)
+    monkeypatch.setattr(casting, "_load_pychromecast", lambda: (pc, dashcast))
+    result = casting.discover(timeout=0.1)
+    assert [d["id"] for d in result["devices"]] == ["tv-1"]
+    assert ("disconnect", "tv-1") in calls, "a fallback discovery client was leaked"
     assert ("stop_discovery",) in calls
 
 
@@ -526,7 +563,7 @@ def test_cast_scan_endpoint_caches_devices(live, monkeypatch):
     assert body["ok"] is True
     assert body["error"] is None
     assert [d["id"] for d in body["devices"]] == ["sd-1"]
-    assert any(c[0] == "discover" for c in calls)
+    assert any(c[0] == "discover_fast" for c in calls)
     # The loopback status now carries the cached list.
     status, payload = http_call(live["port"], "GET", "/api/cast", token=live["token"])
     cached = json_body(payload)
@@ -548,6 +585,7 @@ def test_cast_send_starts_and_stops_a_device(live, monkeypatch):
     loaded = [c for c in calls if c[0] == "load_url"]
     assert loaded and loaded[0][1] == info["url"]
     assert loaded[0][2] is True  # force=True: the receiver page is not framed
+    assert ("disconnect", "sd-1") in calls, "the Cast client outlived the request"
 
     status, payload = http_call(live["port"], "POST", "/api/cast/send", token=live["token"],
                                 body={"device": "sd-1", "action": "stop"})

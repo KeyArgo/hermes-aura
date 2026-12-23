@@ -35,6 +35,14 @@
   const CAST_MATCH = /^\/c\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname || '');
   const CAST = Boolean(CAST_MATCH);
   const TOKEN = CAST ? CAST_MATCH[1] : (params.get('token') || desktopToken());
+  // Hard-blocker wording on a TV: the app's "accent-only fallback" describes
+  // the app backdrop, not a screen whose whole job is the visual.
+  const CAST_MESSAGES = {
+    webgl: 'This screen can’t run Aura — WebGL 2 is required.',
+    capture: 'No system audio is available on the host — nothing to visualize.',
+    audio: 'This screen can’t run Aura — Web Audio is unavailable.',
+    token: 'Aura refused this screen’s link — open it again from the Cast panel.'
+  };
   const FORCE_NO_WEBGL = params.get('no-webgl') === '1';
   const FORCE_REDUCED = params.get('reduced-motion') === '1';
   const OVERLAY = params.get('overlay') === '1';
@@ -433,9 +441,7 @@
     if (fallback) {
       // A TV is not the app backdrop: WebGL 2 is the whole product there, so
       // the "accent-only fallback" wording would be a lie on a TV screen.
-      const text = (CAST && hard === 'webgl')
-        ? 'This screen can’t run Aura — WebGL 2 is required.'
-        : blockers.get(hard);
+      const text = (CAST && CAST_MESSAGES[hard]) ? CAST_MESSAGES[hard] : blockers.get(hard);
       showMessage(text, 'warn');
     } else if (!state.enabled) {
       showMessage('Aura is off — the visualizer is paused.', 'info');

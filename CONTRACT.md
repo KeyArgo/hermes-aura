@@ -321,9 +321,13 @@ persisted: it dies with the server.
   loopback token; neither opens the other listener.
 - Receiver page: `GET /c/<code>`. The page reads the code from its own path as its token. Static
   assets are tokenless exactly as on loopback.
-- LAN listener surface: `GET /c/<code>`, the static whitelist, `GET /api/stream?token=<code>`,
-  and `GET /healthz|/api/state|/api/config|/api/presets` with `Authorization: Bearer <code>`.
-  Everything else is 404 and every `POST` is 403 `read_only` — a TV is a viewer, never a remote.
+- LAN listener surface: `GET /c/<code>`, the static whitelist minus `player.html`, `GET
+  /api/stream?token=<code>`, and `GET /healthz|/api/state|/api/config|/api/presets` with
+  `Authorization: Bearer <code>`. On this listener `/healthz` carries only `{ok, capture, rate}`
+  (no pid/version) and `/api/state` drops `audio_requests`/`audio_request` (they hold URLs and
+  labels the visualiser never reads). Everything else is 404 and every `POST` is 403 `read_only`
+  — a TV is a viewer, never a remote. The access log masks `/c/<code>` before redaction, and the
+  port and code never appear in logs.
 - Host guard: `Host` must be `<name>:<port>` where name is a local IPv4 address, `localhost`,
   or one of the machine's own hostnames; anything else is 403 `bad_host` (DNS-rebinding guard
   adapted to a non-loopback bind).
@@ -341,12 +345,15 @@ persisted: it dies with the server.
   - `GET /api/cast` → `{ok, enabled, port, code, url, urls, sender, devices, scanned_at,
     devices_error}`. `urls` has one entry per local IPv4 address, primary route first.
   - `POST /api/cast` `{enabled}` → start/stop the receiver (400 `bad_enabled`, 503 `bind_failed`).
-  - `POST /api/cast/scan` → mDNS discovery (≤ 3 s); display devices only
-    (`cast_type == "cast"`), cached for `/api/cast`.
+  - `POST /api/cast/scan` → mDNS discovery through `discover_chromecasts(timeout=3)` when
+    available (else `get_chromecasts` + disconnect of every object it built); display devices
+    only (`cast_type == "cast"`), cached for `/api/cast`.
   - `POST /api/cast/send` `{device: <uuid>, action: "start"|"stop"}` → launches DashCast with
     the receiver URL (`force=True`), quitting an already-running DashCast first so a new URL
     actually loads (pychromecast's `launch()` skips its callback when the app is active).
-    `start` requires the receiver on (409 `cast_off`).
+    DashCast sends no reply to `load_url`, so success means the receiver reported the app active
+    within 4 s; otherwise `send_failed`. Every pychromecast client opened for the request is
+    disconnected before it returns. `start` requires the receiver on (409 `cast_off`).
 - DashCast opens the page on any Cast display; a receiver without WebGL 2 (measured: a
   Chromecast reporting `Chromecast`, Chrome 90 / Vivante GC1000) shows the page's own message
   instead of Aura.

@@ -14,8 +14,8 @@ this repository. Do not open a public issue. You will get an answer as soon as p
   **Cast (opt-in, off by default):** while the cast receiver is switched on, a second listener is
   bound to all IPv4 interfaces on an ephemeral port and serves the read-only visualiser page
   (`/c/<8-character code>`), the PCM stream and read-only status routes to the local network. Every
-  `POST` is refused, the code rotates on every enable/restart, and the listener closes when the
-  receiver is switched off or Hermes restarts. The Cast sender discovers Cast devices on the local
+  `POST` is refused, the code rotates on every switch-on and restart, and the listener closes when
+  the receiver is switched off or Hermes restarts. The Cast sender discovers Cast devices on the local
   network (mDNS) and asks a chosen display to open that URL through the DashCast receiver; it also
   discovers the machine's own LAN address for the URL. Nothing is sent off the local network.
 - **Files:** Aura writes only its own settings and source list in the plugin data folder.

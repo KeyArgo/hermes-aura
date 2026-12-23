@@ -3,13 +3,13 @@
 ## Unreleased
 
 - **Cast to a TV**: a new **Cast to a screen** section in Aura's settings serves the visualiser to a
-  screen on your Wi-Fi. The opt-in receiver is a second, LAN-only, read-only listener (`/c/<code>`)
-  that closes when switched off or when Hermes restarts; the page has no chrome and paints at full
-  brightness. Fire TV (Silk) and any TV browser open the URL; Chromecast and Cast displays are found
-  with **Scan** and opened through DashCast. The cast code (8 characters) is separate from the local
-  token, never logged, and never allows writes. Devices without WebGL 2 (original Chromecast dongles)
-  show a clear message instead of drawing. `pychromecast` is declared as a plugin dependency; the
-  receiver URL still works if it is absent. Contract: CONTRACT.md §13.
+  screen on your Wi-Fi. The opt-in receiver is a second, local-network-only, read-only listener
+  (`/c/<code>`) that closes when switched off or when Hermes restarts; the page has no chrome and
+  paints at full brightness. Fire TV (Silk) and any TV browser open the URL; Chromecast and Cast
+  displays are found with **Scan** and opened through DashCast. The cast code (8 characters) is
+  separate from the local token, never logged, and never allows writes. Devices without WebGL 2
+  (original Chromecast dongles) show a clear message instead of drawing. `pychromecast` is declared
+  as a plugin dependency; the receiver URL still works if it is absent. Contract: CONTRACT.md §13.
 
 ## 1.0.3 — 2026-11-25
 

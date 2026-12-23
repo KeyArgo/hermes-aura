@@ -28,6 +28,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -127,6 +128,11 @@ _VENDOR_TYPES = {
     ".md": "text/markdown; charset=utf-8",
     ".css": "text/css; charset=utf-8",
 }
+
+#: What the cast page may load. Same static whitelist as loopback minus the
+#: film page: a TV showing the visualiser has no use for player.html.
+_CAST_STATIC_TYPES = {path: ctype for path, ctype in _STATIC_TYPES.items()
+                      if path != "/player.html"}
 
 # [security] The radio proxy relays a third party's bytes from Aura's own
 # origin. The station's Content-Type is therefore attacker-controlled input:
@@ -340,6 +346,10 @@ def _log_path(path: str) -> str:
     if isinstance(path, str) and path.startswith("/c/"):
         return "/c/<code>"
     return path
+
+
+#: Any /c/<segment> in a log line is a cast page URL; the segment is the code.
+_CAST_PATH_RE = re.compile(r"/c/[A-Za-z0-9_-]+")
 
 
 def _win_mutex_name() -> str | None:
@@ -1080,7 +1090,11 @@ class _Handler(BaseHTTPRequestHandler):
     # -- logging (never the token) ----------------------------------------
     def log_message(self, format, *args):  # noqa: A002,N802
         try:
-            logger.debug("aura http: " + redact.redact_text(format % args))
+            text = format % args
+            # The cast page's URL carries its code in the path. Strip it before
+            # redact() (which only knows query-parameter tokens).
+            text = _CAST_PATH_RE.sub("/c/<code>", text)
+            logger.debug("aura http: " + redact.redact_text(text))
         except Exception:  # noqa: BLE001
             pass
 
@@ -1331,8 +1345,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path in _STATIC_TYPES or path.startswith("/vendor/"):
+        if path in _CAST_STATIC_TYPES or path.startswith("/vendor/"):
             # Same rule as loopback: scripts and presets carry no secrets.
+            # player.html (the film page) is not part of the visualiser and is
+            # not served on the LAN listener.
             self._serve_static(path)
             return
         if path == "/api/stream":
@@ -1342,9 +1358,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "unauthorized"}, 401)
             return
         if path == "/healthz":
-            self._send_json(self._healthz())
+            # The visualiser page only reads `capture`; pid and the rest stay
+            # on loopback.
+            with _STATE.lock:
+                capture_name = _STATE.capture_name
+            self._send_json({"ok": True, "capture": capture_name, "rate": SAMPLE_RATE})
         elif path == "/api/state":
-            self._send_json(self._state())
+            state = self._state()
+            # Audio requests carry URLs and labels the visualiser never reads.
+            state.pop("audio_requests", None)
+            state.pop("audio_request", None)
+            self._send_json(state)
         elif path == "/api/presets":
             self._send_json(_presets_payload())
         elif path == "/api/config":
@@ -1725,8 +1749,21 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         client = _Client(sock, cast=self._is_cast())
+        rejected = False
         with _STATE.lock:
-            _STATE.clients.add(client)
+            # A cast listener that was switched off while this handshake was in
+            # flight must not adopt a client: disabling snapshots and closes
+            # the cast clients under this same lock, so re-check here.
+            if self._is_cast() and not _STATE.cast_enabled:
+                rejected = True
+            else:
+                _STATE.clients.add(client)
+        if rejected:
+            try:
+                sock.sendall(_ws_close_frame(1008, "cast off"))
+            except OSError:
+                pass
+            return
         _log("aura: ws client connected (%d total)", len(_clients_snapshot()))
 
         reader = threading.Thread(target=self._ws_reader, args=(client,),
@@ -2702,7 +2739,8 @@ def set_cast_enabled(enabled: bool) -> None:
             _STATE.cast_enabled = True
             _STATE.cast_thread = thread
         thread.start()
-        _log("aura: cast receiver listening on LAN port %d", port)
+        # Never log the port or the code (CONTRACT §13.1).
+        _log("aura: cast receiver on")
 
 
 def stop_server() -> None:
