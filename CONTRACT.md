@@ -333,9 +333,14 @@ persisted: it dies with the server.
   adapted to a non-loopback bind).
 - Page behaviour (`/c/<code>`): chromeless full-bleed canvas, no scrim, painted at full strength
   (the opacity setting exists to keep chat readable); controls are unbound and `postControl` is
-  a no-op. Without WebGL 2 the message is "This screen can't run Aura — WebGL 2 is required."
-  The cast page mirrors the same config/mood/preset events and counts as a WS client for the
-  capture gate.
+  a no-op. Without WebGL 2 the message is "This screen can't run Aura — WebGL 2 is required.";
+  library-load and GPU-start failures get their own TV wording. The preset catalog is fetched
+  absolutely (`/presets.json`) — a relative fetch resolves under `/c/` and 401s. A plain-http
+  LAN page is not a secure context, so `AudioContext.audioWorklet` is undefined there:
+  `initAudio` falls back to a silent GainNode when the worklet is unavailable (PCM drives
+  Butterchurn from the ring buffer; the worklet only carries the muted on-host pass-through),
+  and `feedPcm` skips the worklet port. The cast page mirrors the same config/mood/preset
+  events and counts as a WS client for the capture gate.
 
 ### 13.2 Sender (optional)
 

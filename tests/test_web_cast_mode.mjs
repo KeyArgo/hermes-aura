@@ -123,14 +123,15 @@ function makeParam(value) {
   }
 }
 
-function makeAudioContextClass() {
+function makeAudioContextClass(noWorklet) {
   return class FakeAudioContext {
     constructor() {
       this.sampleRate = 48000
       this.currentTime = 0
       this.state = 'running'
       this.destination = { connect() {} }
-      this.audioWorklet = { addModule: async () => {} }
+      // Plain-http cast pages are not a secure context: audioWorklet is undefined.
+      if (!noWorklet) this.audioWorklet = { addModule: async () => {} }
     }
     createGain() { return { gain: makeParam(1), connect() {}, disconnect() {} } }
     createBiquadFilter() {
@@ -192,7 +193,7 @@ async function loadPage(opts = {}) {
     addEventListener() {},
     removeEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    AudioContext: makeAudioContextClass(),
+    AudioContext: makeAudioContextClass(opts.noWorklet),
     AudioWorkletNode: class FakeWorkletNode {
       constructor() { this.port = { onmessage: null, postMessage() {} } }
       connect() {}
@@ -405,6 +406,23 @@ await record('a cast page with no host audio says so instead of accent-only', as
   assert.equal(snap.fallbackReasons.includes('capture'), true)
   assert.equal(snap.message, 'No system audio is available on the host — nothing to visualize.')
   assert.doesNotMatch(snap.message, /accent-only/)
+})
+
+await record('a cast page with no AudioWorklet (plain http LAN) still starts the visualizer', async () => {
+  const page = await loadPage({
+    path: '/c/' + CODE,
+    search: '',
+    config: { capture: 'pulseaudio' },
+    noWorklet: true
+  })
+  const snap = page.snap()
+  assert.equal(snap.cast, true)
+  assert.equal(snap.fallbackReasons.includes('audio'), false)
+  assert.equal(snap.fallbackActive, false)
+  assert.equal(page.fetches.some(f => f.url === '/presets.json'), true)
+  page.sendPcm()
+  page.advance(100)
+  assert.ok(snap.frames >= 0)
 })
 
 await record('a cast page shows the off message when Aura is paused on the host', async () => {

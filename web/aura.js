@@ -39,6 +39,8 @@
   // the app backdrop, not a screen whose whole job is the visual.
   const CAST_MESSAGES = {
     webgl: 'This screen can’t run Aura — WebGL 2 is required.',
+    webglLoad: 'Aura’s visualizer library didn’t load on this screen — reload the page.',
+    webglInit: 'This screen’s browser couldn’t start Aura’s visualizer.',
     capture: 'No system audio is available on the host — nothing to visualize.',
     audio: 'This screen can’t run Aura — Web Audio is unavailable.',
     token: 'Aura refused this screen’s link — open it again from the Cast panel.'
@@ -441,7 +443,17 @@
     if (fallback) {
       // A TV is not the app backdrop: WebGL 2 is the whole product there, so
       // the "accent-only fallback" wording would be a lie on a TV screen.
-      const text = (CAST && CAST_MESSAGES[hard]) ? CAST_MESSAGES[hard] : blockers.get(hard);
+      let text = blockers.get(hard);
+      if (CAST) {
+        if (hard === 'webgl') {
+          const detail = String(blockers.get('webgl') || '');
+          if (/library failed/i.test(detail)) text = CAST_MESSAGES.webglLoad;
+          else if (/could not start|context was lost/i.test(detail)) text = CAST_MESSAGES.webglInit;
+          else text = CAST_MESSAGES.webgl;
+        } else if (CAST_MESSAGES[hard]) {
+          text = CAST_MESSAGES[hard];
+        }
+      }
       showMessage(text, 'warn');
     } else if (!state.enabled) {
       showMessage('Aura is off — the visualizer is paused.', 'info');
@@ -892,7 +904,9 @@
 
   async function loadCatalog() {
     try {
-      const res = await fetchWithTimeout('presets.json', { headers: { Accept: 'application/json' } });
+      // Absolute: a cast receiver page lives at /c/<code>, where a relative
+      // presets.json would resolve under /c/ and 401.
+      const res = await fetchWithTimeout('/presets.json', { headers: { Accept: 'application/json' } });
       if (!res.ok) throw new Error('presets.json ' + res.status);
       const data = await res.json();
       const list = Array.isArray(data.presets) ? data.presets : [];
@@ -1965,29 +1979,43 @@
     }
     audio.ctx = ctx;
     audio.sampleRate = ctx.sampleRate;
-    try {
-      await ctx.audioWorklet.addModule('pcm-worklet.js');
-    } catch (e) {
-      recordError(e);
-      block('audio', 'Audio processing is unavailable — showing the accent-only fallback.');
-      return false;
+    // AudioWorklet exists only in a secure context (https:// or localhost). A
+    // cast receiver is plain http:// on the LAN, where it is undefined — and
+    // the visual never needs the worklet anyway: PCM drives Butterchurn from
+    // the ring buffer, and the worklet only carries a muted pass-through for
+    // the on-host audio path. Fall back to a silent gain node so the graph,
+    // Butterchurn and the motion mixer still have a connectable node.
+    let workletOk = !!(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function');
+    if (workletOk) {
+      try {
+        await ctx.audioWorklet.addModule('pcm-worklet.js');
+      } catch (e) {
+        recordError(e);
+        workletOk = false;
+      }
     }
     try {
-      const node = new AudioWorkletNode(ctx, 'aura-pcm', {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [1],
-        processorOptions: { maxQueueSamples: Math.round(ctx.sampleRate * 0.25) }
-      });
+      let node;
+      if (workletOk) {
+        node = new AudioWorkletNode(ctx, 'aura-pcm', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+          processorOptions: { maxQueueSamples: Math.round(ctx.sampleRate * 0.25) }
+        });
+        node.port.onmessage = (event) => {
+          const d = event.data || {};
+          if (d.type === 'stats') state.droppedFrames = Math.max(state.droppedFrames, d.droppedFrames || 0);
+        };
+      } else {
+        node = ctx.createGain();
+        node.gain.value = 0;
+      }
       // HARD RULE: the only path to the speakers goes through gain 0.
       const mute = ctx.createGain();
       mute.gain.value = 0;
       node.connect(mute);
       mute.connect(ctx.destination);
-      node.port.onmessage = (event) => {
-        const d = event.data || {};
-        if (d.type === 'stats') state.droppedFrames = Math.max(state.droppedFrames, d.droppedFrames || 0);
-      };
       audio.node = node;
       audio.mute = mute;
     } catch (e) {
@@ -2105,7 +2133,7 @@
     state.lastPcmSeq = frame.seq;
     if (!nearSilent) detectLocalOnset(samples);
     else fluxPrevRms = 0;
-    if (!audio.node || !audio.ctx) return;
+    if (!audio.node || !audio.ctx || !audio.node.port) return;
     const out = resampleMono(samples, frame.rate || 48000, audio.ctx.sampleRate || 48000, gain);
     try {
       audio.node.port.postMessage({ samples: out }, [out.buffer]);
