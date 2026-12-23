@@ -24,7 +24,7 @@ def _find_virtual_device(sd):
         devices = sd.query_devices()
     except Exception:  # noqa: BLE001
         return None
-    for index, dev in enumerate(devices if isinstance(devices, list) else []):
+    for index, dev in enumerate(list(devices) if devices is not None else []):
         if not isinstance(dev, dict):
             continue
         name = str(dev.get("name", "")).lower()
