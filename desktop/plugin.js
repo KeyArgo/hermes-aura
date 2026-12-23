@@ -7717,6 +7717,286 @@ function VersionChip(props) {
   })
 }
 
+// --------------------------------------------------------------- cast to a TV
+// CONTRACT §13: the opt-in LAN receiver page (/c/<code>) and the Cast sender.
+// Fetched when the settings page renders, never polled: casting is something
+// you open and use, not a state to watch all day.
+
+const CAST_URL_STYLE = {
+  display: 'inline-block',
+  maxWidth: 340,
+  padding: '3px 7px',
+  borderRadius: 6,
+  font: '11px ui-monospace, SFMono-Regular, Menlo, monospace',
+  color: 'var(--ui-text-primary)',
+  background: 'var(--ui-bg)',
+  border: '1px solid var(--ui-stroke-secondary)',
+  userSelect: 'all',
+  overflowWrap: 'anywhere'
+}
+
+function castErrorMessage(payload, fallback) {
+  const code = payload && typeof payload.error === 'string' ? payload.error : ''
+  const messages = {
+    bad_enabled: 'That switch sent an invalid value. Try again.',
+    bind_failed: 'Aura could not open a LAN port for the cast receiver.',
+    cast_off: 'Turn the cast receiver on first.',
+    sender_unavailable: 'Cast devices need the pychromecast package on this machine. The URL above still works in a TV browser.',
+    device_not_found: 'That screen is no longer on the Wi-Fi. Scan again.',
+    send_failed: 'The screen did not accept the cast. Is it awake and on the same Wi-Fi?',
+    discovery_failed: 'Device discovery failed. Try again.',
+    server_unreachable: 'Aura’s local server did not answer.',
+    server_not_running: 'Aura’s local server is not running.'
+  }
+  return messages[code] || fallback || 'Something went wrong.'
+}
+
+function AuraCastRows(props) {
+  const onPage = Boolean(props && props.onPage)
+  const [cast, setCast] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [notice, setNotice] = useState('')
+  const [castingTo, setCastingTo] = useState('')
+  const [copied, setCopied] = useState(false)
+  const aliveRef = useRef(true)
+
+  function canCall() {
+    return Boolean(ctxRef && typeof ctxRef.rest === 'function')
+  }
+
+  async function refresh() {
+    if (!canCall()) return
+    try {
+      const payload = await ctxRef.rest('/cast', { timeoutMs: 6000 })
+      if (aliveRef.current && payload && typeof payload === 'object') setCast(payload)
+    } catch {
+      // The server line above this section already reports reachability.
+    }
+  }
+
+  useEffect(() => {
+    aliveRef.current = true
+    void refresh()
+    return () => { aliveRef.current = false }
+  }, [])
+
+  async function toggleReceiver(next) {
+    if (busy || !canCall()) return
+    setBusy('toggle')
+    setNotice('')
+    setCopied(false)
+    try {
+      const payload = await ctxRef.rest('/cast', { method: 'POST', body: { enabled: Boolean(next) }, timeoutMs: 15000 })
+      if (payload && typeof payload === 'object') setCast(payload)
+      if (payload && payload.ok === false) setNotice(castErrorMessage(payload))
+      else if (!next) setCastingTo('')
+    } catch {
+      setNotice('Aura could not change the cast receiver — the local server is not answering.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function scanDevices() {
+    if (busy || !canCall()) return
+    setBusy('scan')
+    setNotice('')
+    try {
+      const payload = await ctxRef.rest('/cast/scan', { method: 'POST', body: {}, timeoutMs: 20000 })
+      if (payload && typeof payload === 'object') {
+        setCast(prev => Object.assign({}, prev || {}, {
+          devices: Array.isArray(payload.devices) ? payload.devices : [],
+          sender: payload.sender || (prev && prev.sender) || null,
+          devices_error: payload.error || null,
+          scanned_at: Date.now()
+        }))
+        if (payload.error) setNotice(castErrorMessage(payload, 'Device discovery failed.'))
+      }
+    } catch {
+      setNotice('Device discovery did not answer. Is the screen awake on the same Wi-Fi?')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function sendToDevice(device, action) {
+    if (busy || !device || !device.id || !canCall()) return
+    const name = device.name || 'the screen'
+    setBusy((action === 'stop' ? 'stop:' : 'send:') + device.id)
+    setNotice('')
+    try {
+      const payload = await ctxRef.rest('/cast/send', {
+        method: 'POST', body: { device: device.id, action }, timeoutMs: 30000
+      })
+      if (payload && payload.ok) {
+        setCastingTo(action === 'start' ? device.id : '')
+        setNotice(action === 'start' ? `Sent Aura to ${name}.` : `Stopped casting on ${name}.`)
+      } else {
+        setNotice(castErrorMessage(payload || {}, 'The cast did not complete.'))
+      }
+    } catch {
+      setNotice(`Could not cast to ${name}. Check it is awake and on the same Wi-Fi.`)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function copyUrl(text) {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard
+          && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text)
+        setCopied(true)
+        setNotice('Cast URL copied.')
+      } else {
+        setNotice('Select the URL and copy it.')
+      }
+    } catch {
+      setNotice('Select the URL and copy it.')
+    }
+  }
+
+  const loaded = Boolean(cast)
+  const enabled = Boolean(cast && cast.enabled)
+  const url = cast && typeof cast.url === 'string' ? cast.url : ''
+  const urls = cast && Array.isArray(cast.urls) ? cast.urls.filter(u => typeof u === 'string' && u !== url) : []
+  const sender = (cast && cast.sender) || null
+  const senderReady = Boolean(sender && sender.available)
+  const devices = cast && Array.isArray(cast.devices) ? cast.devices : []
+
+  const row = (key, label, hint, control) =>
+    jsxs('div', {
+      key,
+      style: {
+        display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+        columnGap: 12, rowGap: 6, padding: '9px 0'
+      },
+      children: [
+        jsxs('div', {
+          key: 'label',
+          style: { flex: '1 1 200px', minWidth: 0 },
+          children: [
+            jsx('div', { key: 'title', style: { fontSize: 12.5, fontWeight: 500, color: 'var(--ui-text-primary)' }, children: label }),
+            hint
+              ? jsx('div', { key: 'hint', style: { fontSize: 11, lineHeight: 1.4, marginTop: 2, color: 'var(--ui-text-tertiary)' }, children: hint })
+              : null
+          ]
+        }),
+        jsx('div', {
+          key: 'control',
+          style: {
+            flex: '0 1 auto', maxWidth: '100%', marginLeft: 'auto',
+            display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 4
+          },
+          children: control
+        })
+      ]
+    })
+
+  const children = [
+    row(
+      'cast-receiver',
+      'Cast receiver',
+      loaded
+        ? 'Serve this Aura to a screen on your Wi-Fi. The receiver closes when Hermes restarts.'
+        : 'Cast settings are unavailable — Aura’s local server is not answering.',
+      jsx(Switch, {
+        checked: enabled,
+        disabled: !loaded || busy === 'toggle',
+        'aria-label': 'Cast receiver',
+        onCheckedChange: value => {
+          void toggleReceiver(value)
+        }
+      })
+    )
+  ]
+
+  if (enabled && url) {
+    children.push(row(
+      'cast-url',
+      'Open on the screen',
+      urls.length
+        ? `Type this in the screen’s browser (Fire TV: Silk). Also valid: ${urls.join('  ')}`
+        : 'Type this in the screen’s browser (Fire TV: Silk). It works while the receiver stays on.',
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'center', gap: 4, maxWidth: '100%' },
+        children: [
+          jsx('code', { key: 'url', 'aria-label': 'Cast URL', style: CAST_URL_STYLE, children: url }),
+          jsx(Button, {
+            key: 'copy',
+            size: 'micro', variant: 'ghost',
+            'aria-label': 'Copy cast URL',
+            onClick: () => { void copyUrl(url) },
+            children: copied ? 'Copied' : 'Copy'
+          })
+        ]
+      })
+    ))
+    children.push(row(
+      'cast-devices',
+      'Cast devices',
+      senderReady
+        ? 'Chromecast and Cast displays on this Wi-Fi. Scan, then send Aura to one.'
+        : 'Cast-device discovery needs the pychromecast package on this machine. The URL above still works in a TV browser.',
+      jsx(Button, {
+        size: 'micro', variant: 'outline',
+        'aria-label': 'Scan for cast devices',
+        disabled: !senderReady || busy === 'scan',
+        onClick: () => { void scanDevices() },
+        children: busy === 'scan' ? 'Scanning…' : 'Scan'
+      })
+    ))
+    if (senderReady && devices.length) {
+      for (const device of devices) {
+        const name = device.name || 'Cast display'
+        const hint = [device.model, castingTo === device.id ? 'casting' : ''].filter(Boolean).join(' · ')
+        children.push(row(
+          'cast-device-' + device.id,
+          name,
+          hint,
+          jsxs('div', {
+            style: { display: 'flex', alignItems: 'center', gap: 4 },
+            children: [
+              jsx(Button, {
+                key: 'cast',
+                size: 'micro',
+                variant: castingTo === device.id ? 'default' : 'ghost',
+                'aria-label': 'Cast to ' + name,
+                disabled: Boolean(busy),
+                onClick: () => { void sendToDevice(device, 'start') },
+                children: busy === 'send:' + device.id ? 'Casting…' : 'Cast'
+              }),
+              jsx(Button, {
+                key: 'stop',
+                size: 'micro', variant: 'ghost',
+                'aria-label': 'Stop casting on ' + name,
+                disabled: Boolean(busy) || castingTo !== device.id,
+                onClick: () => { void sendToDevice(device, 'stop') },
+                children: 'Stop'
+              })
+            ]
+          })
+        ))
+      }
+    }
+  }
+
+  if (notice) {
+    children.push(jsx('div', {
+      key: 'cast-notice',
+      role: 'status',
+      'aria-live': 'polite',
+      style: { fontSize: 11, lineHeight: 1.4, color: 'var(--ui-text-tertiary)', paddingBottom: 6 },
+      children: notice
+    }))
+  }
+
+  return jsx('div', {
+    style: onPage ? { gridColumn: '1 / -1' } : { display: 'contents' },
+    children
+  })
+}
+
 function AuraSettings(props) {
   const onPage = Boolean(props && props.onPage)
   const settings = useValue($settings)
@@ -8347,6 +8627,8 @@ function AuraSettings(props) {
       }),
           ]
         }),
+      heading('h-cast', 'Cast to a screen'),
+      jsx(AuraCastRows, { key: 'cast', onPage }),
       heading('h-window', 'Window'),
       jsx('div', {
         key: 'stopAll',

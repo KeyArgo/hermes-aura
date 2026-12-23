@@ -46,7 +46,7 @@ try:  # POSIX leader election; Windows keeps today's single-process behaviour.
 except ImportError:  # pragma: no cover - exercised only on Windows
     fcntl = None  # type: ignore[assignment]
 
-from . import analysis, behavior, config, proc, radio, redact
+from . import analysis, behavior, cast as casting, config, proc, radio, redact
 from . import window as desktop_window
 from .capture import base as capture
 
@@ -264,6 +264,17 @@ class _State:
         self.audio_requests: list = []
         self.audio_request: dict | None = None
         self.audio_seq = 0
+        # Cast receiver: an opt-in LAN listener serving the visualizer page to
+        # a TV (CONTRACT §13). Off until the user asks for it, runtime only —
+        # the server stopping closes it and forgets the code.
+        self.cast_enabled = False
+        self.cast_code: str | None = None
+        self.cast_port: int | None = None
+        self.cast_httpd: Any = None
+        self.cast_thread: threading.Thread | None = None
+        self.cast_devices: list = []
+        self.cast_devices_at = 0.0
+        self.cast_devices_error: str | None = None
 
 
 _STATE = _State()
@@ -322,6 +333,13 @@ def _log(msg: str, *args) -> None:
         logger.info(redact.redact_text(msg % args if args else msg))
     except Exception:  # noqa: BLE001
         pass
+
+
+def _log_path(path: str) -> str:
+    """A request path safe for logs: the cast page's path carries its code."""
+    if isinstance(path, str) and path.startswith("/c/"):
+        return "/c/<code>"
+    return path
 
 
 def _win_mutex_name() -> str | None:
@@ -429,8 +447,12 @@ def _ws_pcm_frame(seq: int, ts_ms: int, samples: bytes, silence: bool) -> bytes:
 class _Client:
     """One connected page: bounded queues, drop-oldest under backpressure."""
 
-    def __init__(self, sock: socket.socket):
+    def __init__(self, sock: socket.socket, cast: bool = False):
         self.sock = sock
+        #: True when this client came through the LAN cast listener, so
+        #: disabling cast can drop exactly those pages and leave the local
+        #: desktop page alone.
+        self.cast = bool(cast)
         self.pcm = collections.deque(maxlen=MAX_WS_QUEUE_PCM)
         self.events = collections.deque(maxlen=MAX_WS_QUEUE_EVENT)
         self.cond = threading.Condition()
@@ -1069,27 +1091,60 @@ class _Handler(BaseHTTPRequestHandler):
         except (AttributeError, IndexError, TypeError, ValueError):
             return 0
 
+    def _is_cast(self) -> bool:
+        """True for a request on the opt-in LAN cast listener (CONTRACT §13)."""
+        return bool(getattr(self.server, "cast_mode", False))
+
     def _host_ok(self) -> bool:
-        host = (self.headers.get("Host") or "").strip()
+        host = (self.headers.get("Host") or "").strip().lower()
         port = self._port()
+        if self._is_cast():
+            # LAN listener: the Host must name THIS machine (an address or a
+            # local hostname), never an arbitrary name that merely resolves
+            # here — the DNS-rebinding guard, adapted to a non-loopback bind.
+            name, sep, hport = host.rpartition(":")
+            if not sep or not hport.isdigit() or int(hport) != port:
+                return False
+            name = name.strip("[]")
+            if name in ("127.0.0.1", "localhost"):
+                return True
+            try:
+                return name in casting.allowed_hosts()
+            except Exception:  # noqa: BLE001 - guard fails closed
+                return False
         allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
         if host in allowed:
             return True
         # A missing Host on HTTP/1.0 is acceptable only when the port matches.
         return host == "" and port > 0
 
+    def _expected_token(self) -> str:
+        """The credential this listener accepts: cast code on LAN, token on loopback."""
+        if self._is_cast():
+            return _STATE.cast_code or ""
+        return _STATE.token or ""
+
+    def _token_ok(self, supplied: str) -> bool:
+        expected = self._expected_token()
+        if not expected or not supplied:
+            return False
+        try:
+            if self._is_cast():
+                # Remote-typed codes are case-insensitive.
+                supplied = casting.normalize_code(supplied)
+                expected = casting.normalize_code(expected)
+                if not supplied or not expected:
+                    return False
+            return hmac.compare_digest(supplied, expected)
+        except (TypeError, ValueError):
+            return False
+
     def _bearer_ok(self) -> bool:
         header = self.headers.get("Authorization") or ""
         parts = header.split()
         if len(parts) != 2 or parts[0].lower() != "bearer":
             return False
-        token = _STATE.token
-        if not token:
-            return False
-        try:
-            return hmac.compare_digest(parts[1], token)
-        except (TypeError, ValueError):
-            return False
+        return self._token_ok(parts[1])
 
     def _query_token(self) -> str:
         try:
@@ -1099,14 +1154,7 @@ class _Handler(BaseHTTPRequestHandler):
             return ""
 
     def _query_ok(self) -> bool:
-        token = _STATE.token
-        supplied = self._query_token()
-        if not token or not supplied:
-            return False
-        try:
-            return hmac.compare_digest(supplied, token)
-        except (TypeError, ValueError):
-            return False
+        return self._token_ok(self._query_token())
 
     def _ticket_ok(self) -> bool:
         """The visualiser window loads index.html with a one-time ticket, not
@@ -1188,6 +1236,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._guard():
                 return
             path = urlsplit(self.path).path
+            if self._is_cast():
+                self._do_GET_cast(path)
+                return
             if path == "/api/stream":
                 self._handle_ws()
                 return
@@ -1247,20 +1298,68 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(window_payload())
             elif path == "/api/player":
                 self._send_json(player_payload())
+            elif path == "/api/cast":
+                self._send_json(cast_payload())
             else:
                 self._send_json({"ok": False, "error": "not_found"}, 404)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:  # noqa: BLE001
-            _log("aura: GET %s failed (%s)", urlsplit(self.path).path, type(exc).__name__)
+            _log("aura: GET %s failed (%s)", _log_path(urlsplit(self.path).path), type(exc).__name__)
             try:
                 self._send_json({"ok": False, "error": "internal"}, 500)
             except Exception:  # noqa: BLE001
                 pass
 
+    def _do_GET_cast(self, path: str) -> None:
+        """LAN receiver surface: the page, static assets, the stream, read APIs.
+
+        Read-only on purpose: a screen showing Aura must never be able to
+        change settings, play audio or open windows. Every data route still
+        needs the cast code (CONTRACT §13).
+        """
+        if path.startswith("/c/"):
+            supplied = casting.normalize_code(path[3:].strip("/"))
+            expected = casting.normalize_code(_STATE.cast_code or "")
+            if not supplied or not expected or not hmac.compare_digest(supplied, expected):
+                self._send_json({"ok": False, "error": "unauthorized"}, 401)
+                return
+            self._serve_index()
+            return
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path in _STATIC_TYPES or path.startswith("/vendor/"):
+            # Same rule as loopback: scripts and presets carry no secrets.
+            self._serve_static(path)
+            return
+        if path == "/api/stream":
+            self._handle_ws()
+            return
+        if not self._bearer_ok():
+            self._send_json({"ok": False, "error": "unauthorized"}, 401)
+            return
+        if path == "/healthz":
+            self._send_json(self._healthz())
+        elif path == "/api/state":
+            self._send_json(self._state())
+        elif path == "/api/presets":
+            self._send_json(_presets_payload())
+        elif path == "/api/config":
+            self._send_json(self._config())
+        else:
+            self._send_json({"ok": False, "error": "not_found"}, 404)
+
     def do_POST(self):  # noqa: N802
         try:
             if not self._guard():
+                return
+            if self._is_cast():
+                # The LAN receiver is read-only: no control, no audio, no
+                # windows, whatever token a request carries.
+                self._send_json({"ok": False, "error": "read_only"}, 403)
                 return
             path = urlsplit(self.path).path
             if path == "/api/window/bootstrap":
@@ -1286,13 +1385,62 @@ class _Handler(BaseHTTPRequestHandler):
                             "/api/window/open", "/api/window/close",
                             "/api/window/manage",
                             "/api/player/report", "/api/player/command",
-                            "/api/audio"):
+                            "/api/audio",
+                            "/api/cast", "/api/cast/scan", "/api/cast/send"):
                 self._send_json({"ok": False, "error": "not_found"}, 404)
                 return
             try:
                 data = self._body_json()
             except (ValueError, UnicodeDecodeError):
                 self._send_json({"ok": False, "error": "bad_json"}, 400)
+                return
+            if path == "/api/cast":
+                try:
+                    enabled = data.get("enabled") if isinstance(data, dict) else None
+                    if not isinstance(enabled, bool):
+                        raise ValueError("bad_enabled")
+                    set_cast_enabled(enabled)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    return
+                except RuntimeError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 503)
+                    return
+                self._send_json(cast_payload())
+                return
+            if path == "/api/cast/scan":
+                result = casting.discover()
+                with _STATE.lock:
+                    _STATE.cast_devices = list(result.get("devices") or [])
+                    _STATE.cast_devices_at = time.time()
+                    _STATE.cast_devices_error = result.get("error")
+                    devices = list(_STATE.cast_devices)
+                self._send_json({"ok": True, "devices": devices,
+                                 "error": result.get("error"),
+                                 "sender": casting.sender_status()})
+                return
+            if path == "/api/cast/send":
+                device = data.get("device") if isinstance(data, dict) else None
+                action = data.get("action", "start") if isinstance(data, dict) else "start"
+                if not isinstance(device, str) or not device:
+                    self._send_json({"ok": False, "error": "bad_device"}, 400)
+                    return
+                if action not in ("start", "stop"):
+                    self._send_json({"ok": False, "error": "bad_action"}, 400)
+                    return
+                url = ""
+                if action == "start":
+                    current = cast_payload()
+                    if not current["enabled"] or not current["url"]:
+                        self._send_json({"ok": False, "error": "cast_off"}, 409)
+                        return
+                    url = current["url"]
+                result = casting.send(device, url, action)
+                if result.get("ok"):
+                    self._send_json({"ok": True})
+                else:
+                    status = 404 if result.get("error") == "device_not_found" else 502
+                    self._send_json({"ok": False, "error": result.get("error") or "send_failed"}, status)
                 return
             if path == "/api/player/report":
                 try:
@@ -1576,7 +1724,7 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
             return
 
-        client = _Client(sock)
+        client = _Client(sock, cast=self._is_cast())
         with _STATE.lock:
             _STATE.clients.add(client)
         _log("aura: ws client connected (%d total)", len(_clients_snapshot()))
@@ -2462,6 +2610,101 @@ def publish_config() -> None:
         _log("aura: publish_config failed (%s)", type(exc).__name__)
 
 
+# ---------------------------------------------------------------------------
+# cast receiver: opt-in LAN listener + optional Cast sender (CONTRACT §13)
+# ---------------------------------------------------------------------------
+
+_CAST_LOCK = threading.RLock()
+
+
+def cast_payload() -> dict:
+    """Cast receiver state for the loopback UI: LAN page URL(s) and sender state.
+
+    The cast code is part of the URL and is returned here (loopback API only,
+    behind the main token) so the settings UI can show it. It never appears in
+    logs and is not exposed by any LAN route.
+    """
+    with _STATE.lock:
+        enabled = bool(_STATE.cast_enabled and _STATE.cast_httpd is not None)
+        port = int(_STATE.cast_port) if enabled and _STATE.cast_port else None
+        code = _STATE.cast_code if enabled else None
+        devices = [dict(d) for d in _STATE.cast_devices]
+        scanned_at = _STATE.cast_devices_at or None
+        devices_error = _STATE.cast_devices_error
+    urls = casting.receiver_urls(port, code) if port and code else []
+    return {
+        "ok": True,
+        "enabled": enabled,
+        "port": port,
+        "code": code,
+        "url": urls[0] if urls else None,
+        "urls": urls,
+        "sender": casting.sender_status(),
+        "devices": devices,
+        "scanned_at": scanned_at,
+        "devices_error": devices_error,
+    }
+
+
+def _stop_cast_locked() -> None:
+    """Close the LAN listener and drop exactly its WebSocket clients."""
+    with _CAST_LOCK:
+        with _STATE.lock:
+            httpd = _STATE.cast_httpd
+            thread = _STATE.cast_thread
+            clients = [c for c in _STATE.clients if getattr(c, "cast", False)]
+            _STATE.cast_httpd = None
+            _STATE.cast_thread = None
+            _STATE.cast_port = None
+            _STATE.cast_code = None
+            _STATE.cast_enabled = False
+        for client in clients:
+            client.close()
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                httpd.server_close()
+            except Exception:  # noqa: BLE001
+                pass
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+
+
+def set_cast_enabled(enabled: bool) -> None:
+    """Start or stop the opt-in LAN cast listener. Raises RuntimeError on failure."""
+    with _CAST_LOCK:
+        with _STATE.lock:
+            running = _STATE.cast_httpd is not None
+        if enabled and running:
+            return
+        if not enabled:
+            _stop_cast_locked()
+            _log("aura: cast receiver off")
+            return
+        try:
+            httpd = _Httpd(("0.0.0.0", 0), _Handler)
+        except OSError as exc:
+            _log("aura: cast listen failed (%s)", type(exc).__name__)
+            raise RuntimeError("bind_failed") from exc
+        httpd.cast_mode = True
+        httpd.aura_context = contextvars.copy_context()
+        port = int(httpd.server_address[1])
+        code = casting.new_code()
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.1},
+                                  name="aura-cast-http", daemon=True)
+        with _STATE.lock:
+            _STATE.cast_httpd = httpd
+            _STATE.cast_port = port
+            _STATE.cast_code = code
+            _STATE.cast_enabled = True
+            _STATE.cast_thread = thread
+        thread.start()
+        _log("aura: cast receiver listening on LAN port %d", port)
+
+
 def stop_server() -> None:
     """Clean shutdown: close sockets, join threads, leave no listener."""
     with _START_LOCK:
@@ -2483,6 +2726,12 @@ def stop_server() -> None:
 
 def _stop_server_locked() -> None:
     try:
+        # The LAN cast listener is a second server: close it first so no TV is
+        # left holding a page whose code just died (CONTRACT §13).
+        try:
+            _stop_cast_locked()
+        except Exception as exc:  # noqa: BLE001
+            _log("aura: cast stop failed (%s)", type(exc).__name__)
         with _STATE.lock:
             httpd = _STATE.httpd
             thread = _STATE.thread
@@ -2528,6 +2777,9 @@ def _stop_server_locked() -> None:
             _STATE.commands = []
             _STATE.audio_requests = []
             _STATE.audio_request = None
+            _STATE.cast_devices = []
+            _STATE.cast_devices_at = 0.0
+            _STATE.cast_devices_error = None
         # The pop-out cannot outlive the server it polls (its token just died).
         try:
             desktop_window.close_window()

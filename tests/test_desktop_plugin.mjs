@@ -375,6 +375,20 @@ function makeCtx(settings) {
           dirty: false
         }
       }
+      if (route === '/cast') {
+        return {
+          ok: true,
+          enabled: false,
+          port: null,
+          code: null,
+          url: null,
+          urls: [],
+          sender: { available: false, reason: 'pychromecast is not installed' },
+          devices: [],
+          scanned_at: null,
+          devices_error: null
+        }
+      }
       throw new Error(`unexpected route ${route}`)
     }
   }
@@ -3043,6 +3057,17 @@ record('AuraSettings drops the duplicate version chip on the page, keeps it in S
   assert.equal(versionChipNodes(tree).length, 1, 'the page should show exactly one version chip (the hero)')
   const settingsTree = renderDeep(renderContribution(p.contributions.find(c => c.area === 'settings.plugins')))
   assert.ok(versionChipNodes(settingsTree).length >= 1, 'Settings lost its version chip')
+})
+
+record('the settings page offers the Cast receiver section', () => {
+  const settingsTree = renderDeep(renderContribution(p.contributions.find(c => c.area === 'settings.plugins')))
+  assert.ok(pageAria(settingsTree, 'Cast receiver'), 'the settings page has no Cast receiver switch')
+  assert.match(texts(settingsTree), /Cast to a screen/, 'the settings page has no Cast heading')
+  // The mocked /cast payload reports the receiver off: no URL or device list
+  // may be offered before it is switched on.
+  assert.equal(pageAria(settingsTree, 'Cast URL'), null, 'a cast URL rendered while the receiver is off')
+  assert.equal(pageAria(settingsTree, 'Scan for cast devices'), null,
+    'device controls rendered while the receiver is off')
 })
 
 await recordAsync('the page stage takes the one player as a SandboxedFrame, and gives it back on leave', async () => {

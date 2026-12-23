@@ -304,3 +304,59 @@ No recorder is opened unless the visual actually needs audio:
   it at once instead of waiting out `CAPTURE_RETRY_S` (10 s).
 - A replaced recorder is always closed (`_swap_capture()`), so neither the gate nor the silent
   retry path can leak a device handle.
+
+## 13. Cast (additive, 2026-12-23)
+
+Aura renders in a browser from the PCM stream, so a screen that can run a browser with WebGL 2
+can be a second Aura screen with no video encoding. Cast is opt-in at runtime and never
+persisted: it dies with the server.
+
+### 13.1 Receiver (LAN listener)
+
+- Off by default. `POST /api/cast` `{"enabled": bool}` on the loopback server starts/stops a
+  second HTTP listener bound `0.0.0.0:0` (ephemeral). Disabling, `stop_server()` and a server
+  restart all close it; a restart also rotates the code. Port and code are never logged.
+- Cast code: 8 characters from a 32-symbol unambiguous alphabet (A-Z without I/O, digits 2-9),
+  40 bits, compared case-insensitively in constant time. It is a separate credential from the
+  loopback token; neither opens the other listener.
+- Receiver page: `GET /c/<code>`. The page reads the code from its own path as its token. Static
+  assets are tokenless exactly as on loopback.
+- LAN listener surface: `GET /c/<code>`, the static whitelist, `GET /api/stream?token=<code>`,
+  and `GET /healthz|/api/state|/api/config|/api/presets` with `Authorization: Bearer <code>`.
+  Everything else is 404 and every `POST` is 403 `read_only` — a TV is a viewer, never a remote.
+- Host guard: `Host` must be `<name>:<port>` where name is a local IPv4 address, `localhost`,
+  or one of the machine's own hostnames; anything else is 403 `bad_host` (DNS-rebinding guard
+  adapted to a non-loopback bind).
+- Page behaviour (`/c/<code>`): chromeless full-bleed canvas, no scrim, painted at full strength
+  (the opacity setting exists to keep chat readable); controls are unbound and `postControl` is
+  a no-op. Without WebGL 2 the message is "This screen can't run Aura — WebGL 2 is required."
+  The cast page mirrors the same config/mood/preset events and counts as a WS client for the
+  capture gate.
+
+### 13.2 Sender (optional)
+
+- `aura_core/cast.py` imports `pychromecast` lazily. Without it the receiver URL still works in
+  a TV browser; `sender.available` is false with a reason and the UI says so.
+- Loopback API (main token only):
+  - `GET /api/cast` → `{ok, enabled, port, code, url, urls, sender, devices, scanned_at,
+    devices_error}`. `urls` has one entry per local IPv4 address, primary route first.
+  - `POST /api/cast` `{enabled}` → start/stop the receiver (400 `bad_enabled`, 503 `bind_failed`).
+  - `POST /api/cast/scan` → mDNS discovery (≤ 3 s); display devices only
+    (`cast_type == "cast"`), cached for `/api/cast`.
+  - `POST /api/cast/send` `{device: <uuid>, action: "start"|"stop"}` → launches DashCast with
+    the receiver URL (`force=True`), quitting an already-running DashCast first so a new URL
+    actually loads (pychromecast's `launch()` skips its callback when the app is active).
+    `start` requires the receiver on (409 `cast_off`).
+- DashCast opens the page on any Cast display; a receiver without WebGL 2 (measured: a
+  Chromecast reporting `Chromecast`, Chrome 90 / Vivante GC1000) shows the page's own message
+  instead of Aura.
+
+### 13.3 Desktop UI and tests
+
+`AuraSettings` gains a "Cast to a screen" section (receiver switch, URL with a copy button,
+Scan, and one Cast/Stop pair per device). It fetches `/api/plugins/aura/cast` when rendered,
+never on the 4 Hz poll. `tests/test_cast.py` covers the listener, auth, host guard, read-only
+surface, code rotation, logging redaction and the sender (with a fake pychromecast);
+`tests/test_web_cast_mode.mjs` covers the page mode; `tests/test_desktop_plugin.mjs` covers the
+section's render.
+

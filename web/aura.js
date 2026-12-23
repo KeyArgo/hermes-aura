@@ -29,7 +29,12 @@
   function desktopToken() {
     try { return sessionStorage.getItem('auraDesktopToken') || ''; } catch (err) { return ''; }
   }
-  const TOKEN = params.get('token') || desktopToken();
+  // Cast receiver page (CONTRACT §13): served at /c/<code> on the LAN listener.
+  // The code in the path is the token; the chrome is hidden by index.html and
+  // this page is a viewer only — it never POSTs settings.
+  const CAST_MATCH = /^\/c\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname || '');
+  const CAST = Boolean(CAST_MATCH);
+  const TOKEN = CAST ? CAST_MATCH[1] : (params.get('token') || desktopToken());
   const FORCE_NO_WEBGL = params.get('no-webgl') === '1';
   const FORCE_REDUCED = params.get('reduced-motion') === '1';
   const OVERLAY = params.get('overlay') === '1';
@@ -39,6 +44,10 @@
     // must stay transparent over the host window.
     document.documentElement.classList.add('aura-overlay');
     if (document.body) document.body.classList.add('aura-overlay');
+  }
+  if (CAST) {
+    document.documentElement.classList.add('aura-cast');
+    if (document.body) document.body.classList.add('aura-cast');
   }
 
   const MOODS = ['idle', 'thinking', 'tool', 'approval', 'error', 'streaming', 'done'];
@@ -287,6 +296,7 @@
   }
 
   async function postControl(payload) {
+    if (CAST) return null; // a cast receiver is a viewer, never a remote
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
     try {
@@ -335,9 +345,11 @@
   }
 
   function applyVisualOpacity() {
-    const o = clamp(num(state.opacity, 0.75), 0, 1);
-    const scrim = scrimOpacityFor(o);
-    const boost = 1 / scrim; // keeps effective gradient alpha at today's level
+    // A TV has no chat behind the visual: cast mode paints at full strength
+    // and hides the scrim the opacity setting exists to balance.
+    const o = CAST ? 1 : clamp(num(state.opacity, 0.75), 0, 1);
+    const scrim = CAST ? 0 : scrimOpacityFor(o);
+    const boost = scrim > 0 ? 1 / scrim : 1; // keeps effective gradient alpha at today's level
     if (dom.canvas) {
       // Aura off keeps its old dimmed look (0.35 of the chosen opacity).
       const target = state.enabled ? o : o * 0.35;
@@ -408,8 +420,9 @@
     if (dom.root) dom.root.dataset.fallback = fallback ? '1' : '0';
     if (dom.canvas) {
       dom.canvas.style.visibility = fallback ? 'hidden' : 'visible';
+      const o = CAST ? 1 : state.opacity;
       dom.canvas.style.opacity = state.renderPaused ? '0'
-        : String(visibleOpacity(state.enabled ? state.opacity : state.opacity * 0.35));
+        : String(visibleOpacity(state.enabled ? o : o * 0.35));
     }
     if (dom.conn) {
       dom.conn.dataset.state = socket.state === 'connected' ? 'connected'
@@ -418,7 +431,12 @@
       if (label) label.textContent = socket.state;
     }
     if (fallback) {
-      showMessage(blockers.get(hard), 'warn');
+      // A TV is not the app backdrop: WebGL 2 is the whole product there, so
+      // the "accent-only fallback" wording would be a lie on a TV screen.
+      const text = (CAST && hard === 'webgl')
+        ? 'This screen can’t run Aura — WebGL 2 is required.'
+        : blockers.get(hard);
+      showMessage(text, 'warn');
     } else if (!state.enabled) {
       showMessage('Aura is off — the visualizer is paused.', 'info');
     } else if (state.captureNotice) {
@@ -811,7 +829,7 @@
         continue;
       }
       const script = document.createElement('script');
-      script.src = 'vendor/' + name + '.min.js';
+      script.src = '/vendor/' + name + '.min.js';
       script.async = true;
       script.onload = () => {
         extraPacks.loaded += 1;
@@ -2477,6 +2495,7 @@
   }
 
   function bindControls() {
+    if (CAST) return; // no chrome on the cast page; nothing to bind
     if (dom.slider) {
       dom.slider.addEventListener('pointerdown', () => { draggingIntensity = true; });
       dom.slider.addEventListener('pointerup', () => { draggingIntensity = false; });
@@ -2696,6 +2715,7 @@
         accentPulse: state.accentPulse,
         autoPreset: state.autoPreset,
         overlay: OVERLAY,
+        cast: CAST,
         silent: state.renderPaused,
         canvasOpacity: dom.canvas ? dom.canvas.style.opacity : null,
         scrimOpacity: dom.scrim ? dom.scrim.style.opacity : null,

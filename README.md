@@ -141,6 +141,32 @@ The pop-out needs Chrome or Chromium. If none is installed Aura says so plainly;
 it never touches your normal browsing session. If the Aura server restarts (or the app quits), the
 window is closed with it — a stale window could play audio nothing can control.
 
+## Cast to a TV
+
+Aura can show the visualiser on a second screen on your Wi-Fi with no video encoding: the TV runs the
+same page and the Mac keeps doing the listening.
+
+Open **Settings → Plugins → Aura** (or the Aura page) and find **Cast to a screen**.
+
+- **Fire TV / a smart TV with a browser**: switch **Cast receiver** on, then type the URL
+  (`http://<your-mac>:<port>/c/<8-character code>`) into the TV's browser — on Fire TV that is Silk,
+  which you can pin as a web app. The receiver closes when Hermes restarts, so the URL is only valid
+  while the switch is on.
+- **Chromecast and Cast displays**: with the receiver on, click **Scan**, then **Cast** next to the
+  screen. The screen opens the page through the DashCast receiver. **Stop** closes it.
+
+Cast is read-only by design: a screen showing Aura cannot change your settings or play anything, and
+the cast page has no controls. The receiver is off by default, binds an ephemeral port only while on,
+and needs the 8-character code for every data request.
+
+**What runs on the screen matters.** The page needs **WebGL 2**:
+
+- Fire TV (Silk), phones, tablets, computers: fine.
+- Lenovo Smart Display 10: fine (60 fps at 960×540 in testing).
+- Original Chromecast dongles (Chrome 90 / Vivante GC1000) have only WebGL 1: the page opens and says
+  that the screen cannot run Aura instead of drawing. Casting to *audio-only* Cast devices (speakers,
+  clocks) is not offered.
+
 ## Control it by talking to Hermes
 
 Because the server is the remote, anything in the window can still be driven from the chat — no
@@ -278,6 +304,7 @@ cannot start, Aura shows an accent-only fallback.
 | Plex | Not built. A direct stream URL works; the server integration is not written. |
 | Playlists | Resolved by reading the public playlist page — no API key, no OAuth. Public and unlisted lists only; private/account lists need Google sign-in and are unsupported. |
 | Privacy | Audio is analysed in memory and never written or sent. No account, no telemetry. |
+| Cast | A second screen needs a browser with **WebGL 2** (Fire TV Silk, smart TVs, phones, Cast displays like the Lenovo Smart Display; original Chromecast dongles have only WebGL 1 and show a message). Cast devices need `pychromecast` (installed with the plugin); the receiver URL also works in any TV browser. |
 
 ---
 
