@@ -143,6 +143,9 @@
     // own internal motion with nothing playing. lastAudioAt is a page-clock ms.
     lastAudioAt: 0,
     renderPaused: false,
+    // Browser-side capture (getDisplayMedia): when true, local PCM drives the
+    // visual and server PCM frames are dropped instead of overwriting it.
+    browserCapture: false,
     canvas: { w: 0, h: 0, cssW: 0, cssH: 0 }
   };
 
@@ -2061,7 +2064,11 @@
     };
   }
 
-  function feedPcm(frame) {
+  function feedPcm(frame, local) {
+    // Browser capture owns the ring buffer while active: server frames (the
+    // halo container has no loopback, so they are silence) must not overwrite
+    // the audio the user just shared from their own machine.
+    if (state.browserCapture && !local) return;
     const samples = frame.samples;
     // Trust the samples, not the server's stale silence bit. A quiet monitor
     // capture can be flagged silent for up to 100 ms (features are stale), and
@@ -2088,6 +2095,113 @@
     } catch (e) {
       recordError(e);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Browser-side capture: pull audio from the machine running this browser.
+  //
+  // The halo container has no PipeWire/PulseAudio and cannot see host audio,
+  // so the only loopback available is the browser's own. getDisplayMedia with
+  // audio (Chrome: pick a tab/window/screen and tick "Share audio") gives a
+  // MediaStream of what that machine is playing. Video tracks are stopped
+  // immediately — only audio is used, and nothing leaves the page: samples go
+  // straight into the same feedPcm() path as server PCM, never uploaded.
+  // Requires a secure context (HTTPS via NPM, or localhost) and a user
+  // gesture; Firefox/Safari do not offer tab audio this way.
+  // ---------------------------------------------------------------------------
+
+  let browserCap = null; // { stream, source, tap, mute, seq }
+  const CAPTURE_NONE_BROWSER = 'Browser audio — sharing this machine\'s sound. Stop sharing to return to the server source.';
+
+  function setShareButton() {
+    if (!dom.shareAudio) return;
+    dom.shareAudio.textContent = state.browserCapture ? 'Stop sharing audio' : 'Share this machine\'s audio';
+    dom.shareAudio.setAttribute('aria-pressed', state.browserCapture ? 'true' : 'false');
+  }
+
+  async function startBrowserCapture() {
+    if (state.browserCapture || browserCap) return;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      showMessage('This browser cannot share audio (needs Chrome over HTTPS).', 'warn');
+      return;
+    }
+    if (!audio.ctx) {
+      showMessage('Audio is not ready yet — try again in a moment.', 'warn');
+      return;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+    } catch (e) {
+      // User cancelled the picker, or the browser refused: not an error state.
+      if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return;
+      showMessage('Could not start audio sharing — pick a tab or window and tick "Share audio".', 'warn');
+      return;
+    }
+    const audioTracks = stream.getAudioTracks();
+    if (!audioTracks.length) {
+      stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      showMessage('No audio in that share — tick "Share audio" / "Share tab audio" and try again.', 'warn');
+      return;
+    }
+    // Video was only needed to unlock audio capture in Chrome; discard it.
+    stream.getVideoTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+    try {
+      await audio.ctx.resume();
+      const source = audio.ctx.createMediaStreamSource(new MediaStream(audioTracks));
+      const tap = audio.ctx.createScriptProcessor(4096, 1, 1);
+      const mute = audio.ctx.createGain();
+      mute.gain.value = 0; // HARD RULE: captured audio never reaches the speakers.
+      source.connect(tap);
+      tap.connect(mute);
+      mute.connect(audio.ctx.destination);
+      browserCap = { stream, source, tap, mute, seq: 0 };
+      tap.onaudioprocess = (event) => {
+        if (!browserCap) return;
+        const input = event.inputBuffer.getChannelData(0);
+        const samples = new Float32Array(input);
+        browserCap.seq += 1;
+        feedPcm({ samples, rate: audio.ctx.sampleRate, seq: browserCap.seq, silence: false }, true);
+      };
+      audioTracks.forEach((t) => t.addEventListener('ended', stopBrowserCapture));
+      state.browserCapture = true;
+      unblock('capture');
+      state.captureNotice = CAPTURE_NONE_BROWSER;
+      state.ambientFallback = false;
+      applyMotionMix();
+      if (!viz) initViz();
+      else startLoop();
+      setShareButton();
+      renderStatus();
+    } catch (e) {
+      recordError(e);
+      stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      browserCap = null;
+      showMessage('Audio sharing could not start in this browser.', 'warn');
+    }
+  }
+
+  function stopBrowserCapture() {
+    if (!browserCap) {
+      state.browserCapture = false;
+      setShareButton();
+      return;
+    }
+    const cap = browserCap;
+    browserCap = null;
+    state.browserCapture = false;
+    try { cap.tap.onaudioprocess = null; } catch (_) {}
+    try { cap.source.disconnect(); } catch (_) {}
+    try { cap.tap.disconnect(); } catch (_) {}
+    try { cap.mute.disconnect(); } catch (_) {}
+    cap.stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+    setShareButton();
+    // Restore whatever the server source implies (capture=none blocks music
+    // mode, falls back to ambient designs otherwise).
+    syncCaptureFallback(state.capture);
   }
 
   // ---------------------------------------------------------------------------
@@ -2371,6 +2485,18 @@
 
   function syncCaptureFallback(capture) {
     state.capture = capture;
+    if (state.browserCapture) {
+      // Browser capture is the live source; server capture state is irrelevant
+      // until sharing stops (stopBrowserCapture re-runs this).
+      unblock('capture');
+      state.captureNotice = CAPTURE_NONE_BROWSER;
+      state.ambientFallback = false;
+      applyMotionMix();
+      if (!viz) initViz();
+      else startLoop();
+      renderStatus();
+      return;
+    }
     if (capture === 'none' && state.motion !== 'music') {
       // No capture, but designs still move on the ambient source. This is an
       // informational notice, never a hard blocker: the canvas keeps drawing.
@@ -2531,6 +2657,12 @@
         postControl({ enabled: next });
       });
     }
+    if (dom.shareAudio) {
+      dom.shareAudio.addEventListener('click', () => {
+        if (state.browserCapture) stopBrowserCapture();
+        else startBrowserCapture();
+      });
+    }
   }
 
   // A lost context is the one graphics failure that can recover on its own.
@@ -2580,6 +2712,7 @@
     dom.behavior = document.getElementById('aura-behavior');
     dom.motion = document.getElementById('aura-motion');
     dom.toggle = document.getElementById('aura-toggle');
+    dom.shareAudio = document.getElementById('aura-share-audio');
     setupContextRecovery();
     if (dom.motion) dom.motion.value = state.motion;
     if (dom.slider) dom.slider.disabled = state.motion === 'designs';
