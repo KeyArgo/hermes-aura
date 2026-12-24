@@ -49,4 +49,15 @@ check('both live-URL gates use the helper', () => {
     'helper definition plus liveUrl() and the poll gate')
 })
 
+check('AuraFilm renders same-origin /view/ sources', () => {
+  // isCrossOriginToApp() throws on relative URLs, so the proxy form must be
+  // explicitly allowed or the iframe never mounts and the page is blank.
+  assert.match(PLUGIN, /function isProxySource\(url\)/)
+  assert.match(PLUGIN, /!isCrossOriginToApp\(source\) && !isProxySource\(source\)/)
+})
+
+check('frameTargetOrigin names the app origin for proxy sources', () => {
+  assert.match(PLUGIN, /if \(isProxySource\(src\)\) \{/)
+})
+
 if (failed) process.exit(1)

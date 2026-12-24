@@ -918,6 +918,10 @@ function refreshFilmSurface(redrawn) {
 }
 
 /** True when `url` is http(s) on a different origin from the app itself. */
+function isProxySource(url) {
+  return typeof url === 'string' && url.startsWith('/api/plugins/aura/view/')
+}
+
 function isCrossOriginToApp(url) {
   try {
     const parsed = new URL(url)
@@ -954,8 +958,9 @@ function AuraFilm({ placement, src }) {
     if (own.current && filmFrame === own.current) filmFrame = null
     own.current = null
   }
-  // allow-same-origin is only safe while the film is cross-origin to the app.
-  if (!isCrossOriginToApp(source)) return null
+  // allow-same-origin is only safe while the film is cross-origin to the app,
+  // or when it is the same-origin /view/ proxy (served by this dashboard).
+  if (!isCrossOriginToApp(source) && !isProxySource(source)) return null
   return jsx('iframe', {
     src: source,
     title: 'Aura film',
@@ -992,6 +997,9 @@ function frameTargetOrigin() {
   const frame = liveFilmFrame()
   const src = frame && typeof frame.src === 'string' ? frame.src : ''
   if (!src) return '*'
+  if (isProxySource(src)) {
+    return globalThis.location && globalThis.location.origin ? globalThis.location.origin : '*'
+  }
   try {
     const parsed = new URL(src, 'http://dummy.test')
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.origin
