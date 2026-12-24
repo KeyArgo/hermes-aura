@@ -64,4 +64,15 @@ check('overlay mode keeps warning messages visible', () => {
   assert.match(HTML, /html\.aura-overlay #aura-message\[data-tone="warn"\]:not\(\[hidden\]\)/)
 })
 
+check('share click lazily inits audio when boot skipped it', () => {
+  // A token 401 at boot used to gate initAudio, leaving audio.ctx null
+  // forever; the click (a user gesture) must init it on demand.
+  assert.match(PAGE, /Boot may have skipped initAudio/)
+  assert.match(PAGE, /try \{ await initAudio\(\); \} catch/)
+})
+
+check('boot inits audio even when the token blocker is set', () => {
+  assert.match(PAGE, /Audio init needs no token; only the socket does/)
+})
+
 if (failed) process.exit(1)

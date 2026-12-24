@@ -2126,6 +2126,11 @@
       return;
     }
     if (!audio.ctx) {
+      // Boot may have skipped initAudio (e.g. a token 401 gated it); a click
+      // is a user gesture, which is exactly when an AudioContext may start.
+      try { await initAudio(); } catch (_) { /* fall through to the message */ }
+    }
+    if (!audio.ctx) {
       showMessage('Audio is not ready yet — try again in a moment.', 'warn');
       return;
     }
@@ -2771,12 +2776,13 @@
       }
     }
 
-    if (!blockers.has('token')) {
-      const audioOk = await initAudio();
-      if (audioOk && !hardBlocker()) initViz();
-      else if (audioOk && hardBlocker() === 'capture') { /* viz waits for capture */ }
-      connect();
-    }
+    // Audio init needs no token; only the socket does. Gating it on the
+    // token blocker left audio.ctx null forever after a 401, which made
+    // every share-audio click report "not ready".
+    const audioOk = await initAudio();
+    if (audioOk && !hardBlocker()) initViz();
+    else if (audioOk && hardBlocker() === 'capture') { /* viz waits for capture */ }
+    if (!blockers.has('token')) connect();
 
     renderStatus();
     state.ready = true;
