@@ -25,8 +25,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Request, WebSocket
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 logger = logging.getLogger("aura.dashboard")
 
@@ -831,6 +831,10 @@ def _rewrite_for_view(text: str) -> str:
 
 
 async def _view_forward(request: Request, upstream_path: str) -> Response:
+    # Imported here, not at module top: this file must import cleanly even
+    # when FastAPI is stubbed (tests) or only partially available.
+    from fastapi.responses import StreamingResponse
+
     _server, port, token = _live()
     if port is None:
         return JSONResponse({"ok": False, "error": "server_not_running"}, status_code=503)
@@ -884,8 +888,10 @@ async def view_proxy(request: Request, path: str) -> Response:
 
 
 @router.websocket("/view/api/stream")
-async def view_stream(websocket: WebSocket) -> None:
+async def view_stream(websocket: "WebSocket") -> None:
     """Relay the Aura WebSocket (features/mood/config + binary PCM) to the loopback server."""
+    from fastapi import WebSocket  # noqa: F401  (annotation only; real import here)
+
     _server, port, token = _live()
     if port is None:
         await websocket.close(code=1011)

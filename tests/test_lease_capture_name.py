@@ -58,6 +58,12 @@ class Router:
     def delete(self, path):
         return self._record("DELETE")(path)
 
+    def api_route(self, path, **kwargs):
+        return self._record("API")(path)
+
+    def websocket(self, path):
+        return self._record("WS")(path)
+
 
 fastapi = types.ModuleType("fastapi")
 fastapi.APIRouter = Router
