@@ -1001,9 +1001,19 @@ function frameTargetOrigin() {
   return '*'
 }
 
+function isUsableLiveUrl(url) {
+  if (typeof url !== 'string' || !url) return false
+  // Absolute loopback URL (legacy) or the same-origin /view/ proxy URL.
+  // The proxy form is relative on purpose: it resolves against whatever
+  // origin serves the dashboard, so it works behind a reverse proxy and
+  // for direct access alike. Accepting only ^https?:// here would blank
+  // the visualizer for every user once /status switched to /view/.
+  return /^https?:\/\//.test(url) || url.startsWith('/api/plugins/aura/view/')
+}
+
 function liveUrl() {
   const live = $live.get()
-  return live.ok && typeof live.url === 'string' && /^https?:\/\//.test(live.url) ? live.url : ''
+  return live.ok && isUsableLiveUrl(live.url) ? live.url : ''
 }
 
 // Host-owned timers. The body-backdrop fade that used them is gone with the
@@ -1779,7 +1789,7 @@ async function poll() {
     }
 
     const capture = ok && typeof status.capture === 'string' ? status.capture : ''
-    const url = ok && typeof status.url === 'string' && /^https?:\/\//.test(status.url) ? status.url : ''
+    const url = ok && isUsableLiveUrl(status.url) ? status.url : ''
     const port = ok && Number.isFinite(status.port) ? status.port : null
     const mood = frame && typeof frame.mood === 'string' ? frame.mood : ''
     if (!ok && !error) error = 'Aura’s local server is starting…'
