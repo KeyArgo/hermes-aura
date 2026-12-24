@@ -60,4 +60,11 @@ check('frameTargetOrigin names the app origin for proxy sources', () => {
   assert.match(PLUGIN, /if \(isProxySource\(src\)\) \{/)
 })
 
+check('visualizer frame accepts clicks, film frame stays click-through', () => {
+  // pointer-events: none on the iframe swallows clicks meant for the
+  // share-audio button inside the visualizer page.
+  assert.match(PLUGIN, /pointerEvents: filmOpen\(\) \? 'none' : 'auto'/)
+  assert.match(PLUGIN, /style\.pointerEvents = filmOpen\(\) \? 'none' : 'auto'/)
+})
+
 if (failed) process.exit(1)

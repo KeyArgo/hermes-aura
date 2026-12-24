@@ -975,9 +975,10 @@ function AuraFilm({ placement, src }) {
       height: '100%',
       border: 0,
       background: '#000',
-      // The strip/panel controls are the remote: never let the frame eat a
-      // click meant for them.
-      pointerEvents: 'none',
+      // The strip/panel controls are the remote: never let the film frame
+      // eat a click meant for them. The visualizer, though, hosts the
+      // share-audio button, so it must accept clicks.
+      pointerEvents: filmOpen() ? 'none' : 'auto',
       // Electron's title-bar drag region must never swallow it.
       WebkitAppRegion: 'no-drag',
       // Fill the stage this frame is rendered into. Never position:fixed, and
@@ -3581,6 +3582,9 @@ function applyFilmFrameLayout() {
     return
   }
   if (placement !== 'page' && placement !== 'panel' && placement !== 'window') return
+  // Film stays click-through (strip/panel controls are the remote); the
+  // visualizer hosts the share-audio button and must accept clicks.
+  style.pointerEvents = filmOpen() ? 'none' : 'auto'
   // Fill the stage this frame is rendered into. The stage is the containing
   // block: no viewport coordinates, no clip measured from the window.
   style.visibility = 'visible'
