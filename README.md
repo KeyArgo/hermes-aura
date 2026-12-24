@@ -141,6 +141,18 @@ The pop-out needs Chrome or Chromium. If none is installed Aura says so plainly;
 it never touches your normal browsing session. If the Aura server restarts (or the app quits), the
 window is closed with it — a stale window could play audio nothing can control.
 
+## Changing the visuals
+
+Aura ships 140 MilkDrop-derived presets across six families (liquid, energy, cosmic, geometric,
+fractal, organic). In **Settings → Plugins → Aura → Visual**, the **Preset** row shows the current
+preset and has **‹ Prev**, **Next ›** and **Random** buttons: they step the curated catalogue
+(strobe presets are skipped in `calm` or reduced-motion) and turn **Automatic presets** off so the
+pick stays on the panel and any casting screen.
+
+**Automatic presets** rotates with the music and mood; each Behaviour profile prefers a family
+(`calm` → organic, `balanced` → liquid, `intense` → geometric). From chat, `aura_control`
+`action=preset` takes a preset name from `web/presets.json` or `next` / `prev` / `random`.
+
 ## Control it by talking to Hermes
 
 Because the server is the remote, anything in the window can still be driven from the chat — no

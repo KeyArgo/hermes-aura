@@ -7721,6 +7721,25 @@ function AuraSettings(props) {
   const onPage = Boolean(props && props.onPage)
   const settings = useValue($settings)
   const live = useValue($live)
+  // Manual preset stepping: buttons call the dashboard /preset route (server
+  // resolves next/prev/random and turns Automatic presets off so it sticks).
+  const [presetNow, setPresetNow] = useState(() => (
+    liveFrame && typeof liveFrame.preset === 'string' ? liveFrame.preset : ''
+  ))
+  const [presetBusy, setPresetBusy] = useState('')
+
+  async function stepPreset(step) {
+    if (!ctxRef || disposed || presetBusy) return
+    setPresetBusy(step)
+    try {
+      const res = await ctxRef.rest('/preset', { method: 'POST', body: { step }, timeoutMs: 8000 })
+      if (res && typeof res.preset === 'string' && res.preset) setPresetNow(res.preset)
+    } catch {
+      // keep showing what the server last reported
+    } finally {
+      setPresetBusy('')
+    }
+  }
 
   const serverLine = live.ok
     ? `Server reachable on 127.0.0.1${live.port ? `:${live.port}` : ''}${live.capture ? ` · capture: ${live.capture}` : ''}`
@@ -8342,6 +8361,42 @@ function AuraSettings(props) {
             onCheckedChange: value => {
               void setAutoPreset(value)
             }
+          })
+        )
+      }),
+      jsx('div', {
+        key: 'presetStep',
+        children: row(
+          'Preset',
+          (presetNow || (liveFrame && typeof liveFrame.preset === 'string' && liveFrame.preset)
+            ? `Now: ${presetNow || liveFrame.preset}. `
+            : (settings.autoPreset ? 'Automatic — follows the music and mood. ' : '')) +
+            'Picking one turns Automatic presets off so it stays.',
+          jsxs('div', {
+            style: { display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' },
+            children: [
+              jsx(Button, {
+                key: 'prev', size: 'micro', variant: 'ghost',
+                'aria-label': 'Previous preset',
+                disabled: locked || Boolean(presetBusy),
+                onClick: () => { void stepPreset('prev') },
+                children: presetBusy === 'prev' ? '…' : '‹ Prev'
+              }),
+              jsx(Button, {
+                key: 'next', size: 'micro', variant: 'outline',
+                'aria-label': 'Next preset',
+                disabled: locked || Boolean(presetBusy),
+                onClick: () => { void stepPreset('next') },
+                children: presetBusy === 'next' ? '…' : 'Next ›'
+              }),
+              jsx(Button, {
+                key: 'random', size: 'micro', variant: 'ghost',
+                'aria-label': 'Random preset',
+                disabled: locked || Boolean(presetBusy),
+                onClick: () => { void stepPreset('random') },
+                children: 'Random'
+              })
+            ]
           })
         )
       }),

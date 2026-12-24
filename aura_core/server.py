@@ -215,6 +215,48 @@ def _presets_payload() -> dict:
     return _PRESETS_CACHE
 
 
+def _preset_step(kind: str) -> str | None:
+    """Resolve a manual preset step (next/prev/random) against the catalogue.
+
+    Respects the strobe gate: reduced motion or a calm profile never steps
+    onto a strobe-flagged preset.
+    """
+    try:
+        cfg = config.load_config()
+    except Exception:  # noqa: BLE001
+        return None
+    entries = _presets_payload().get("presets") or []
+    allow_strobe = not cfg.get("reduced_motion")
+    if allow_strobe:
+        try:
+            allow_strobe = bool(behavior.profile(cfg.get("behavior", "balanced")).get("allow_strobe", True))
+        except Exception:  # noqa: BLE001
+            allow_strobe = True
+    pool: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        if not allow_strobe and entry.get("strobe"):
+            continue
+        pool.append(name)
+    if not pool:
+        return None
+    current = cfg.get("preset")
+    if not (isinstance(current, str) and current in pool):
+        with _STATE.lock:
+            current = _STATE.preset if _STATE.preset in pool else None
+    if kind == "random":
+        choices = [n for n in pool if n != current] or pool
+        return secrets.choice(choices)
+    if current in pool:
+        index = pool.index(current)
+        return pool[(index + 1) % len(pool)] if kind == "next" else pool[index - 1]
+    return pool[0] if kind == "next" else pool[-1]
+
+
 # ---------------------------------------------------------------------------
 # shared state
 # ---------------------------------------------------------------------------
@@ -1761,6 +1803,11 @@ def _validate_control(data) -> dict:
         applied["preset"] = value.strip() if isinstance(value, str) else None
         if applied["preset"] == "":
             applied["preset"] = None
+    if "preset_step" in data:
+        value = data["preset_step"]
+        if value not in ("next", "prev", "random"):
+            raise ValueError("bad_preset_step")
+        applied["preset_step"] = value
     if "mood" in data:
         value = data["mood"]
         if not isinstance(value, str) or value not in MOODS:
@@ -1808,6 +1855,14 @@ def _validate_control(data) -> dict:
 
 def _apply_control(data) -> dict:
     applied = _validate_control(data)
+    if "preset_step" in applied:
+        step = applied.pop("preset_step")
+        chosen = _preset_step(step)
+        if not chosen:
+            raise ValueError("no_presets")
+        # A manual step is a choice: rotation stops so it stays on screen.
+        applied["preset"] = chosen
+        applied["auto_preset"] = False
     patch = {k: v for k, v in applied.items()
              if k in ("enabled", "intensity", "preset", "opacity", "behavior",
                       "mood_reactive", "accent_pulse", "auto_preset", "motion",

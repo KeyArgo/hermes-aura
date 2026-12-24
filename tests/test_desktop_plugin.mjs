@@ -1267,6 +1267,29 @@ await recordAsync('automatic-presets switch pushes auto_preset=false', async () 
   assert.deepEqual(a.controls.at(-1), { auto_preset: false })
 })
 
+await recordAsync('preset buttons step the catalogue through /preset', async () => {
+  const settings = a.contributions.find(c => c.area === 'settings.plugins')
+  const tree = renderContribution(settings)
+  const byAria = label => {
+    let found = null
+    walk(tree, node => {
+      if (!found && node.props && node.props['aria-label'] === label) found = node
+    })
+    return found
+  }
+  for (const label of ['Next preset', 'Previous preset', 'Random preset']) {
+    assert.ok(byAria(label), `no ${label} button rendered`)
+  }
+  assert.match(texts(tree), /Picking one turns Automatic presets off/)
+  const before = a.requests.length
+  byAria('Next preset').props.onClick()
+  await sleep(30)
+  const call = a.requests.slice(before).find(r => r.route === '/preset')
+  assert.ok(call, 'Next preset did not call /preset')
+  assert.equal(call.options.method, 'POST')
+  assert.deepEqual(call.options.body, { step: 'next' })
+})
+
 await recordAsync('disposer removes every contribution, clears timers/listeners, accent, glass and theme', async () => {
   assert.equal(glassStyles().length, 0, 'a #aura-glass style was mounted')
   assert.equal(hostIframes().length, 0, 'a body iframe was mounted')

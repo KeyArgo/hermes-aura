@@ -656,6 +656,21 @@ def _action_preset(args: dict) -> dict:
     preset = None if raw is None else str(raw).strip()
     if preset == "":
         preset = None
+    step = preset.lower() if isinstance(preset, str) and preset.lower() in ("next", "prev", "random") else None
+    if step is not None:
+        payload = {"ok": True, "preset": None, "step": step}
+        try:
+            result = _control({"preset_step": step})
+            payload["applied"] = result
+            applied = result.get("applied") if isinstance(result, dict) else None
+            chosen = applied.get("preset") if isinstance(applied, dict) else None
+            if isinstance(chosen, str):
+                payload["preset"] = chosen
+            _publish_config()
+        except Exception as exc:  # noqa: BLE001
+            payload["running"] = False
+            payload["control_error"] = f"{type(exc).__name__}: {exc}"
+        return payload
     payload = {"ok": True, "preset": preset}
     try:
         payload["applied"] = _control({"preset": preset})
@@ -727,7 +742,7 @@ SCHEMA_AURA_CONTROL = {
         "intensity, a redacted URL, and what the film is doing (film.player: url, "
         "title, playing, position, duration; film.window: open). action=on/off "
         "toggles Aura; intensity sets the 0..1 cap; preset picks a visualizer "
-        "preset (empty string resets to the server default); mood sets the agent mood (idle, thinking, "
+        "preset by name, or next/prev/random to step the catalogue (empty string resets to the server default); mood sets the agent mood (idle, thinking, "
         "tool, approval, error, streaming, done). Transport of the active player "
         "(in-app or its own window): action=pause, resume, next, prev, or seek "
         "with position in seconds. A single-file film has no next/prev; the next "
@@ -755,7 +770,7 @@ SCHEMA_AURA_CONTROL = {
             },
             "preset": {
                 "type": "string",
-                "description": "for preset: preset name; empty string resets to the server default",
+                "description": "for preset: preset name; next, prev or random steps the curated catalogue and turns automatic presets off; empty string resets to the server default",
             },
             "mood": {
                 "type": "string",

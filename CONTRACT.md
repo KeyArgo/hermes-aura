@@ -18,7 +18,7 @@ parallel and only the contract keeps them compatible.
 - `GET /api/state` → the newest feature frame (§3) plus `{"enabled": bool, "mood": <mood>, "intensity": <0..1>, "preset": <str|null>, "reduced_motion": bool, ...}`. Cheap; safe to poll at ≤4 Hz.
 - `GET /api/presets` → `{"presets": [{"name": <str>, "family": <str>, "strobe": <bool>}], "default": <str>}`
 - `GET /api/config` → `{"intensity": <0..1>, "reduced_motion": bool, "capture": <backend>, "theme_opt_in": bool}`
-- `POST /api/control` body `{"enabled"?: bool, "intensity"?: 0..1, "preset"?: <str|null>, "mood"?: <mood>}` → 200 `{"ok": true, "applied": {...}}`; 400 on bad types/out-of-range.
+- `POST /api/control` body `{"enabled"?: bool, "intensity"?: 0..1, "preset"?: <str|null>, "mood"?: <mood>, "preset_step"?: "next"|"prev"|"random"}` → 200 `{"ok": true, "applied": {...}}`; 400 on bad types/out-of-range. `preset_step` resolves against the curated catalogue server-side (pool respects the strobe gate: no strobe-flagged preset in calm or reduced-motion), and turns `auto_preset` off in the same patch so the chosen preset sticks; `400 bad_preset_step` / `no_presets` on bad input or empty catalogue.
 - `GET /api/stream` (WebSocket upgrade, token in query) → server pushes §2/§3 frames. Server closes with 1008 on bad token.
 - All JSON is UTF-8, `Content-Type: application/json`. No CORS headers needed: the page is served by this same origin.
 - **Static assets** (`/aura.js`, `/pcm-worklet.js`, `/presets.json`, `/vendor/*`) are served
