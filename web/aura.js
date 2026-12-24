@@ -2122,7 +2122,7 @@
   async function startBrowserCapture() {
     if (state.browserCapture || browserCap) return;
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-      showMessage('This browser cannot share audio (needs Chrome over HTTPS).', 'warn');
+      showMessage('This browser cannot share audio (needs a Chromium browser — Chrome, Brave, Edge — over HTTPS).', 'warn');
       return;
     }
     if (!audio.ctx) {
