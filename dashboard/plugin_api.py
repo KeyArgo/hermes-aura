@@ -26,6 +26,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
+try:
+    from fastapi import WebSocket
+except ImportError:  # pragma: no cover - stubbed FastAPI in tests
+    WebSocket = None  # type: ignore[assignment,misc]
 from fastapi.responses import JSONResponse
 
 logger = logging.getLogger("aura.dashboard")
@@ -136,6 +140,11 @@ def _live():
 # payload builders / forwarders (also callable from tests without FastAPI)
 # ---------------------------------------------------------------------------
 
+# Same-origin prefix the visualizer page is served under (mounted at
+# /api/plugins/aura/). See the /view proxy at the end of this file.
+VIEW_PREFIX = "/api/plugins/aura/view"
+
+
 def status_payload() -> dict:
     """The §5 GET /status body."""
     try:
@@ -146,7 +155,12 @@ def status_payload() -> dict:
                 capture = server.get_capture()
             except Exception:  # noqa: BLE001
                 capture = "none"
-        url = f"http://127.0.0.1:{port}/?token={token}" if port else ""
+        # Same-origin proxied URL, not http://127.0.0.1:<port>: the Aura server
+        # binds loopback only (and on an ephemeral port), so a browser reached
+        # through a reverse proxy (NPM) would otherwise iframe its own
+        # 127.0.0.1 and get nothing. The /view proxy below forwards to the
+        # loopback server and injects the token server-side.
+        url = f"{VIEW_PREFIX}/?token={token}" if port else ""
         return {
             "ok": port is not None,
             "port": port,
@@ -791,3 +805,145 @@ async def control(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "body_must_be_object"}, status_code=400)
     code, payload = await _off_loop(control_payload, body)
     return JSONResponse(payload, status_code=code)
+
+
+# ---------------------------------------------------------------------------
+# Same-origin visualizer proxy: /api/plugins/aura/view/* -> loopback server
+#
+# The Aura server binds 127.0.0.1:<ephemeral> and rejects non-loopback Host
+# headers, so it can never be reached directly through a reverse proxy.
+# Serving the page through the dashboard (already proxied by NPM) fixes that:
+# the desktop iframe gets a relative URL, the page's relative asset loads
+# resolve under /view/, and its absolute /api/... and /healthz calls are
+# rewritten in the served JS/HTML to /view/api/... and /view/healthz.
+# The token is injected server-side as a Bearer header; the browser only
+# ever carries it in the initial ?token= query, as before.
+# ---------------------------------------------------------------------------
+
+_REWRITE_PATHS = {"/", "/index.html", "/player.html", "/aura.js", "/audio.js"}
+
+
+def _rewrite_for_view(text: str) -> str:
+    """Point the page's absolute Aura calls at the /view proxy."""
+    if VIEW_PREFIX in text:
+        return text
+    out = text.replace("'/api/", f"'{VIEW_PREFIX}/api/")
+    out = out.replace('"/api/', f'"{VIEW_PREFIX}/api/')
+    out = out.replace("'/healthz'", f"'{VIEW_PREFIX}/healthz'")
+    out = out.replace('"/healthz"', f'"{VIEW_PREFIX}/healthz"')
+    return out
+
+
+async def _view_forward(request: Request, upstream_path: str) -> Response:
+    # Imported here, not at module top: this file must import cleanly even
+    # when FastAPI is stubbed (tests) or only partially available.
+    from fastapi.responses import Response, StreamingResponse
+
+    _server, port, token = _live()
+    if port is None:
+        return JSONResponse({"ok": False, "error": "server_not_running"}, status_code=503)
+    target = f"http://127.0.0.1:{port}{upstream_path}"
+    if request.url.query:
+        target += f"?{request.url.query}"
+    headers = {
+        "Host": f"127.0.0.1:{port}",
+        "Authorization": f"Bearer {token}",
+        "Accept": request.headers.get("accept", "*/*"),
+    }
+    content_type = request.headers.get("content-type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    body = await request.body()
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover - httpx ships with Hermes
+        return JSONResponse({"ok": False, "error": "proxy_unavailable"}, status_code=502)
+    timeout = httpx.Timeout(30.0, connect=5.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        try:
+            resp = await client.request(
+                request.method, target, headers=headers, content=body or None)
+        except Exception as exc:  # noqa: BLE001 - proxy must answer, not raise
+            logger.info("aura view proxy: %s %s failed (%s)", request.method, upstream_path, type(exc).__name__)
+            return JSONResponse({"ok": False, "error": "server_unreachable"}, status_code=502)
+    out_headers = {}
+    for key in ("content-type", "cache-control", "set-cookie"):
+        if key in resp.headers:
+            out_headers[key] = resp.headers[key]
+    if upstream_path in _REWRITE_PATHS and resp.status_code == 200:
+        try:
+            rewritten = _rewrite_for_view(resp.text)
+        except Exception:  # noqa: BLE001 - serve unrewritten rather than fail
+            rewritten = None
+        if rewritten is not None:
+            return Response(rewritten, status_code=resp.status_code,
+                            headers=out_headers, media_type=out_headers.get("content-type"))
+    return Response(resp.content, status_code=resp.status_code, headers=out_headers)
+
+
+@router.api_route("/view", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+async def view_root(request: Request) -> Response:
+    return await _view_forward(request, "/")
+
+
+@router.api_route("/view/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+async def view_proxy(request: Request, path: str) -> Response:
+    return await _view_forward(request, "/" + path)
+
+
+@router.websocket("/view/api/stream")
+async def view_stream(websocket: WebSocket) -> None:
+    """Relay the Aura WebSocket (features/mood/config + binary PCM) to the loopback server."""
+    _server, port, token = _live()
+    if port is None:
+        await websocket.close(code=1011)
+        return
+    await websocket.accept()
+    try:
+        import websockets.asyncio.client as ws_client
+    except ImportError:  # pragma: no cover
+        await websocket.close(code=1011)
+        return
+    try:
+        upstream = await ws_client.connect(
+            f"ws://127.0.0.1:{port}/api/stream?token={token}", max_size=None)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("aura view ws: upstream connect failed (%s)", type(exc).__name__)
+        await websocket.close(code=1011)
+        return
+
+    async def _down() -> None:
+        try:
+            async for message in upstream:
+                await websocket.send_bytes(message) if isinstance(message, bytes) else await websocket.send_text(message)
+        except Exception:  # noqa: BLE001 - either side closing ends the relay
+            pass
+
+    async def _up() -> None:
+        try:
+            while True:
+                message = await websocket.receive()
+                if message.get("type") == "websocket.disconnect":
+                    break
+                if "bytes" in message and message["bytes"] is not None:
+                    await upstream.send(message["bytes"])
+                elif "text" in message and message["text"] is not None:
+                    await upstream.send(message["text"])
+        except Exception:  # noqa: BLE001
+            pass
+
+    import asyncio as _asyncio
+    tasks = [_asyncio.create_task(_down()), _asyncio.create_task(_up())]
+    try:
+        await _asyncio.wait(tasks, return_when=_asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        try:
+            await upstream.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass

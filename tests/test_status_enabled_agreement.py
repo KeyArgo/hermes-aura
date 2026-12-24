@@ -48,6 +48,12 @@ def dashboard():
         def delete(self, path):
             return self._record("DELETE")(path)
 
+        def api_route(self, path, **kwargs):
+            return self._record('API')(path)
+
+        def websocket(self, path):
+            return self._record('WS')(path)
+
     fake = types.ModuleType("fastapi")
     fake.APIRouter = Router
     fake.Request = object

@@ -918,6 +918,10 @@ function refreshFilmSurface(redrawn) {
 }
 
 /** True when `url` is http(s) on a different origin from the app itself. */
+function isProxySource(url) {
+  return typeof url === 'string' && url.startsWith('/api/plugins/aura/view/')
+}
+
 function isCrossOriginToApp(url) {
   try {
     const parsed = new URL(url)
@@ -954,8 +958,9 @@ function AuraFilm({ placement, src }) {
     if (own.current && filmFrame === own.current) filmFrame = null
     own.current = null
   }
-  // allow-same-origin is only safe while the film is cross-origin to the app.
-  if (!isCrossOriginToApp(source)) return null
+  // allow-same-origin is only safe while the film is cross-origin to the app,
+  // or when it is the same-origin /view/ proxy (served by this dashboard).
+  if (!isCrossOriginToApp(source) && !isProxySource(source)) return null
   return jsx('iframe', {
     src: source,
     title: 'Aura film',
@@ -970,9 +975,10 @@ function AuraFilm({ placement, src }) {
       height: '100%',
       border: 0,
       background: '#000',
-      // The strip/panel controls are the remote: never let the frame eat a
-      // click meant for them.
-      pointerEvents: 'none',
+      // The strip/panel controls are the remote: never let the film frame
+      // eat a click meant for them. The visualizer, though, hosts the
+      // share-audio button, so it must accept clicks.
+      pointerEvents: filmOpen() ? 'none' : 'auto',
       // Electron's title-bar drag region must never swallow it.
       WebkitAppRegion: 'no-drag',
       // Fill the stage this frame is rendered into. Never position:fixed, and
@@ -992,6 +998,9 @@ function frameTargetOrigin() {
   const frame = liveFilmFrame()
   const src = frame && typeof frame.src === 'string' ? frame.src : ''
   if (!src) return '*'
+  if (isProxySource(src)) {
+    return globalThis.location && globalThis.location.origin ? globalThis.location.origin : '*'
+  }
   try {
     const parsed = new URL(src, 'http://dummy.test')
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.origin
@@ -1001,9 +1010,19 @@ function frameTargetOrigin() {
   return '*'
 }
 
+function isUsableLiveUrl(url) {
+  if (typeof url !== 'string' || !url) return false
+  // Absolute loopback URL (legacy) or the same-origin /view/ proxy URL.
+  // The proxy form is relative on purpose: it resolves against whatever
+  // origin serves the dashboard, so it works behind a reverse proxy and
+  // for direct access alike. Accepting only ^https?:// here would blank
+  // the visualizer for every user once /status switched to /view/.
+  return /^https?:\/\//.test(url) || url.startsWith('/api/plugins/aura/view/')
+}
+
 function liveUrl() {
   const live = $live.get()
-  return live.ok && typeof live.url === 'string' && /^https?:\/\//.test(live.url) ? live.url : ''
+  return live.ok && isUsableLiveUrl(live.url) ? live.url : ''
 }
 
 // Host-owned timers. The body-backdrop fade that used them is gone with the
@@ -1779,7 +1798,7 @@ async function poll() {
     }
 
     const capture = ok && typeof status.capture === 'string' ? status.capture : ''
-    const url = ok && typeof status.url === 'string' && /^https?:\/\//.test(status.url) ? status.url : ''
+    const url = ok && isUsableLiveUrl(status.url) ? status.url : ''
     const port = ok && Number.isFinite(status.port) ? status.port : null
     const mood = frame && typeof frame.mood === 'string' ? frame.mood : ''
     if (!ok && !error) error = 'Aura’s local server is starting…'
@@ -3563,6 +3582,9 @@ function applyFilmFrameLayout() {
     return
   }
   if (placement !== 'page' && placement !== 'panel' && placement !== 'window') return
+  // Film stays click-through (strip/panel controls are the remote); the
+  // visualizer hosts the share-audio button and must accept clicks.
+  style.pointerEvents = filmOpen() ? 'none' : 'auto'
   // Fill the stage this frame is rendered into. The stage is the containing
   // block: no viewport coordinates, no clip measured from the window.
   style.visibility = 'visible'

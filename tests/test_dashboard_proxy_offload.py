@@ -49,6 +49,12 @@ def dashboard():
         def delete(self, path):
             return lambda fn: fn
 
+        def api_route(self, path, **kwargs):
+            return lambda fn: fn
+
+        def websocket(self, path):
+            return lambda fn: fn
+
     fake = types.ModuleType("fastapi")
     fake.APIRouter = Router
     fake.Request = object
