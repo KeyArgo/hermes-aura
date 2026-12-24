@@ -55,4 +55,13 @@ check('sharing clears the capture blocker and stopping restores it', () => {
   assert.match(PAGE, /syncCaptureFallback\(state\.capture\)/)
 })
 
+check('iframe grants display-capture so getDisplayMedia works embedded', () => {
+  const PLUGIN = fs.readFileSync(path.join(ROOT, 'desktop', 'plugin.js'), 'utf8')
+  assert.match(PLUGIN, /allow: '[^']*display-capture/)
+})
+
+check('overlay mode keeps warning messages visible', () => {
+  assert.match(HTML, /html\.aura-overlay #aura-message\[data-tone="warn"\]:not\(\[hidden\]\)/)
+})
+
 if (failed) process.exit(1)

@@ -306,6 +306,11 @@
   html.aura-overlay #aura-scrim {
     display: none !important;
   }
+  /* Warnings (e.g. a failed audio share) must stay visible in overlay mode:
+     hiding them makes a failed click look like a dead button. */
+  html.aura-overlay #aura-message[data-tone="warn"]:not([hidden]) {
+    display: block !important;
+  }
 
   /* Reduced motion: the JS already drops the pulse and strobe presets; also stop
      the decorative transitions so nothing flashes on state changes. */
