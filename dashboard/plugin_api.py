@@ -362,6 +362,22 @@ async def window_manage(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=code)
 
 
+# -- preset stepping ----------------------------------------------------------
+# next/prev/random resolve against the curated catalogue server-side and turn
+# automatic presets off, so a manual pick sticks on the panel and the TV.
+
+@router.post("/preset")
+async def preset_step(request: Request) -> JSONResponse:
+    try:
+        body: Any = await request.json()
+    except Exception:  # noqa: BLE001 - empty or malformed body
+        body = {}
+    step = body.get("step") if isinstance(body, dict) else None
+    if step not in ("next", "prev", "random"):
+        return JSONResponse({"ok": False, "error": "bad_step"}, status_code=400)
+    code, payload = await _off_loop(_forward_json, "/api/control", {"preset_step": step}, 8.0)
+    return JSONResponse(payload, status_code=code)
+
 def _version_dict() -> dict:
     """Which exact build is running: version, commit, dates, dirty, channel.
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Preset stepping**: the **Visual** settings gain a **Preset** row (current preset + **‹ Prev** /
+  **Next ›** / **Random**). Steps resolve against the curated catalogue server-side (strobe-safe) and
+  turn Automatic presets off so the choice sticks on the panel and any TV. `POST /api/control`
+  accepts `preset_step`, and `aura_control` `action=preset` accepts `next` / `prev` / `random`.
 ## 1.0.3 — 2026-11-25
 
 The update listed in the plugin catalog after 1.0.0. Same code as 1.0.2 (tagged, never listed); it
