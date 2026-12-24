@@ -20,8 +20,9 @@ this repository. Do not open a public issue. You will get an answer as soon as p
   are found with SSDP (DIAL); sending to one uses the `adb` binary, when the user has installed it and
   enabled ADB debugging on the TV, and runs only fixed commands with an argument list (never a shell):
   `adb connect <ip>:5555`, `get-state`, `pm list packages`, `am start -a android.intent.action.VIEW -d
-  <receiver url> <Silk package>` and `input keyevent KEYCODE_HOME`. The sender also discovers the
-  machine's own LAN address for the URL. Nothing is sent off the local network.
+  <receiver url> <Silk package>`, `settings get/put global stay_on_while_plugged_in` (saved before
+  the cast, restored on Stop), `svc power stayon true` and `input keyevent KEYCODE_HOME`. The sender
+  also discovers the machine's own LAN address for the URL. Nothing is sent off the local network.
 - **Files:** Aura writes only its own settings and source list in the plugin data folder.
 
 ## Supported versions

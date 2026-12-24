@@ -151,7 +151,9 @@ Open **Settings → Plugins → Aura** (or the Aura page) and find **Cast to a s
 - **Fire TV**: turn on **ADB debugging** on the Fire TV (Settings → My Fire TV → Developer options),
   install `adb` (Android platform-tools) on the Mac if you have not, and accept the debugging prompt
   on the TV once. With the receiver on, click **Scan** and then **Cast** next to the Fire TV — it
-  opens Silk at the receiver URL. Without ADB, type the URL
+  opens Silk at the receiver URL. While casting, Aura holds the Fire TV awake (its sleep timer and
+  screensaver would otherwise blank the screen) and restores the TV's normal sleep setting on Stop.
+  Without ADB, type the URL
   (`http://<your-mac>:<port>/c/<8-character code>`) into Silk yourself; you can pin it as a web app.
   Silk keeps its toolbar on screen; the page tries fullscreen on the first click, which this Fire
   TV build ignores.

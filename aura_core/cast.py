@@ -57,6 +57,9 @@ ADB_PORT = 5555
 #: Silk's package id on Fire OS (newer builds) and older Fire TV builds.
 SILK_PACKAGES = ("com.amazon.firebrowsernw", "com.amazon.cloud9")
 
+#: Previous ``stay_on_while_plugged_in`` per Fire TV serial, so Stop can undo it.
+_FIRETV_STAY_ON: dict[str, str] = {}
+
 _ADDRESS_CACHE: dict[str, Any] = {"at": 0.0, "addresses": [], "names": set()}
 
 
@@ -392,9 +395,23 @@ def _send_firetv(host: str, url: str, action: str) -> dict:
         return {"ok": False, "error": "adb_offline"}
     if action == "stop":
         done = _run_adb(adb, ["-s", serial, "shell", "input", "keyevent", "KEYCODE_HOME"], timeout=5.0)
+        # Undo the stay-awake we set for the cast so the TV can sleep again.
+        previous = _FIRETV_STAY_ON.pop(serial, None)
+        if previous is not None and previous.isdigit():
+            _run_adb(adb, ["-s", serial, "shell", "settings", "put", "global",
+                           "stay_on_while_plugged_in", previous], timeout=4.0)
         if done is not None and done.returncode == 0:
             return {"ok": True, "error": None}
         return {"ok": False, "error": "send_failed"}
+    # A Fire TV screensaver/sleep timer would blank the screen mid-cast:
+    # remember the user's stay-awake setting and hold the screen on until Stop.
+    prev = _run_adb(adb, ["-s", serial, "shell", "settings", "get", "global",
+                          "stay_on_while_plugged_in"], timeout=4.0)
+    if prev is not None and prev.returncode == 0:
+        value = (prev.stdout or "").strip()
+        if value and serial not in _FIRETV_STAY_ON:
+            _FIRETV_STAY_ON[serial] = value
+    _run_adb(adb, ["-s", serial, "shell", "svc", "power", "stayon", "true"], timeout=4.0)
     listed = _run_adb(adb, ["-s", serial, "shell", "pm", "list", "packages"], timeout=8.0)
     packages = (listed.stdout or "") if listed is not None else ""
     package = next((p for p in SILK_PACKAGES if f"package:{p}" in packages), None)

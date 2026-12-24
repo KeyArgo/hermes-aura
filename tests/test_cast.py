@@ -32,6 +32,7 @@ from aura_core import config, server
 def _no_lan_firetv(monkeypatch):
     """Keep Cast tests hermetic: no real SSDP on the LAN."""
     monkeypatch.setattr(casting, "_discover_firetv", lambda timeout=2.0: [])
+    casting._FIRETV_STAY_ON.clear()
 
 @pytest.fixture()
 def live(tmp_path, monkeypatch):
@@ -752,6 +753,7 @@ def _fake_adb(monkeypatch, handlers):
 def test_send_firetv_opens_the_url_in_silk(monkeypatch):
     calls = _fake_adb(monkeypatch, [
         ("get-state", (0, "device\n", "")),
+        ("stay_on_while_plugged_in", (0, "0\n", "")),
         ("pm list packages", (0, "package:com.amazon.cloud9\npackage:com.amazon.other\n", "")),
         ("am start", (0, "Starting: Intent { act=android.intent.action.VIEW }\n", "")),
     ])
@@ -760,6 +762,10 @@ def test_send_firetv_opens_the_url_in_silk(monkeypatch):
     assert result == {"ok": True, "error": None}
     assert calls[0] == ["connect", "192.168.4.23:5555"]
     assert ["-s", "192.168.4.23:5555", "get-state"] in calls
+    joined = [" ".join(c) for c in calls]
+    assert any("settings get global stay_on_while_plugged_in" in j for j in joined)
+    assert any("svc power stayon true" in j for j in joined), "the Fire TV was not kept awake"
+    assert casting._FIRETV_STAY_ON.get("192.168.4.23:5555") == "0"
     launch = next(c for c in calls if "am start" in " ".join(c))
     assert launch[:4] == ["-s", "192.168.4.23:5555", "shell", "am"]
     assert "-d" in launch and url in launch
@@ -783,12 +789,24 @@ def test_send_firetv_requires_silk(monkeypatch):
     assert not any("am start" in " ".join(c) for c in calls)
 
 
-def test_send_firetv_stop_goes_home(monkeypatch):
+def test_send_firetv_stop_goes_home_and_restores_sleep(monkeypatch):
+    calls = _fake_adb(monkeypatch, [("get-state", (0, "device\n", ""))])
+    casting._FIRETV_STAY_ON["192.168.4.23:5555"] = "0"
+    result = casting.send("firetv:192.168.4.23", "", "stop")
+    assert result == {"ok": True, "error": None}
+    joined = [" ".join(c) for c in calls]
+    assert any("KEYCODE_HOME" in j for j in joined)
+    assert any("settings put global stay_on_while_plugged_in 0" in j for j in joined), \
+        "Stop did not restore the TV's sleep setting"
+    assert "192.168.4.23:5555" not in casting._FIRETV_STAY_ON
+    assert not any("am start" in j for j in joined)
+
+
+def test_send_firetv_stop_leaves_unknown_sleep_setting_alone(monkeypatch):
     calls = _fake_adb(monkeypatch, [("get-state", (0, "device\n", ""))])
     result = casting.send("firetv:192.168.4.23", "", "stop")
     assert result == {"ok": True, "error": None}
-    assert any("KEYCODE_HOME" in " ".join(c) for c in calls)
-    assert not any("am start" in " ".join(c) for c in calls)
+    assert not any("stay_on_while_plugged_in" in " ".join(c) for c in calls)
 
 
 def test_send_firetv_needs_adb_and_a_valid_address(monkeypatch):
