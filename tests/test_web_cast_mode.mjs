@@ -179,6 +179,7 @@ async function loadPage(opts = {}) {
 
   const sockets = []
   const fetches = []
+  let configCall = 0
   const sandbox = {
     console: { warn() {}, log() {}, error() {} },
     URLSearchParams,
@@ -226,13 +227,17 @@ async function loadPage(opts = {}) {
         auth: (init && init.headers && (init.headers.Authorization || init.headers.authorization)) || ''
       })
       if (route.indexOf('/api/config') !== -1) {
+        const over = opts.configs
+          ? (opts.configs[Math.min(configCall, opts.configs.length - 1)] || {})
+          : (opts.config || {})
+        configCall += 1
         return {
           ok: true, status: 200,
           json: async () => Object.assign({
             enabled: true, intensity: 0.6, opacity: 0.25, behavior: 'balanced',
             motion: 'music', mood_reactive: true, accent_pulse: false,
             auto_preset: true, reduced_motion: false, capture: 'pulseaudio'
-          }, opts.config || {})
+          }, over)
         }
       }
       if (route.indexOf('/api/state') !== -1) {
@@ -423,6 +428,22 @@ await record('a cast page with no AudioWorklet (plain http LAN) still starts the
   page.sendPcm()
   page.advance(100)
   assert.ok(snap.frames >= 0)
+})
+
+await record('a cast page that loads while capture is paused clears the notice once capture resumes', async () => {
+  const page = await loadPage({
+    path: '/c/' + CODE,
+    search: '',
+    configs: [{ capture: 'none', motion: 'both' }, { capture: 'pulseaudio', motion: 'both' }]
+  })
+  let snap = page.snap()
+  assert.equal(snap.message, 'System audio loopback is unavailable — ambient visuals continue; music reactivity is off.')
+  assert.equal(snap.fallbackActive, false)
+  page.advance(1200)
+  for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve))
+  snap = page.snap()
+  assert.equal(snap.capture, 'pulseaudio')
+  assert.equal(/loopback is unavailable/.test(String(snap.message)), false)
 })
 
 await record('a cast page shows the off message when Aura is paused on the host', async () => {

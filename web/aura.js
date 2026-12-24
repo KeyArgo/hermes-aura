@@ -2421,8 +2421,36 @@
     }
   }
 
+  // A page that loads while the server has paused capture (no listeners for
+  // 30 s) reads capture "none" at boot; connecting is what makes the server
+  // resume capture a moment later. If the config push for that resume is
+  // missed, the notice would stick — re-read the config a few times until it
+  // clears (bounded, and only while capture says none).
+  let captureRecheck = null;
+  let captureRecheckTries = 0;
+  function recheckCaptureSoon() {
+    if (captureRecheck !== null || !TOKEN) return;
+    captureRecheckTries = 0;
+    const tick = () => {
+      captureRecheck = null;
+      if (state.capture !== 'none' || captureRecheckTries >= 6) return;
+      captureRecheckTries += 1;
+      Promise.resolve(refreshConfig()).then(() => {
+        if (state.capture === 'none' && captureRecheckTries < 6) {
+          captureRecheck = setTimeout(tick, 800);
+        }
+      }).catch(() => {});
+    };
+    captureRecheck = setTimeout(tick, 600);
+  }
+
   function syncCaptureFallback(capture) {
     state.capture = capture;
+    if (capture === 'none') recheckCaptureSoon();
+    else if (captureRecheck !== null) {
+      clearTimeout(captureRecheck);
+      captureRecheck = null;
+    }
     if (capture === 'none' && state.motion !== 'music') {
       // No capture, but designs still move on the ambient source. This is an
       // informational notice, never a hard blocker: the canvas keeps drawing.
