@@ -11,7 +11,9 @@
   (original Chromecast dongles) show a clear message instead of drawing. A plain-http TV page has
   no AudioWorklet (secure context only), so the audio graph falls back to a silent gain node and
   the preset catalog loads from its absolute path. `pychromecast` is declared as a plugin
-  dependency; the receiver URL still works if it is absent. Contract: CONTRACT.md §13.
+  dependency; the receiver URL still works if it is absent. Fire TVs (which are not Cast devices)
+  are discovered over SSDP/DIAL and open the page in Silk through `adb` when ADB debugging is enabled
+  on the TV and `adb` is installed on the host. Contract: CONTRACT.md §13.
 
 ## 1.0.3 — 2026-11-25
 

@@ -16,8 +16,12 @@ this repository. Do not open a public issue. You will get an answer as soon as p
   (`/c/<8-character code>`), the PCM stream and read-only status routes to the local network. Every
   `POST` is refused, the code rotates on every switch-on and restart, and the listener closes when
   the receiver is switched off or Hermes restarts. The Cast sender discovers Cast devices on the local
-  network (mDNS) and asks a chosen display to open that URL through the DashCast receiver; it also
-  discovers the machine's own LAN address for the URL. Nothing is sent off the local network.
+  network (mDNS) and asks a chosen display to open that URL through the DashCast receiver. Fire TVs
+  are found with SSDP (DIAL); sending to one uses the `adb` binary, when the user has installed it and
+  enabled ADB debugging on the TV, and runs only fixed commands with an argument list (never a shell):
+  `adb connect <ip>:5555`, `get-state`, `pm list packages`, `am start -a android.intent.action.VIEW -d
+  <receiver url> <Silk package>` and `input keyevent KEYCODE_HOME`. The sender also discovers the
+  machine's own LAN address for the URL. Nothing is sent off the local network.
 - **Files:** Aura writes only its own settings and source list in the plugin data folder.
 
 ## Supported versions

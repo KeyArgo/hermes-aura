@@ -7742,6 +7742,10 @@ function castErrorMessage(payload, fallback) {
     bind_failed: 'Aura could not open a LAN port for the cast receiver.',
     cast_off: 'Turn the cast receiver on first.',
     sender_unavailable: 'Cast devices need the pychromecast package on this machine. The URL above still works in a TV browser.',
+    adb_unavailable: 'Fire TVs need adb (Android platform-tools) on this Mac. Install it, or open the URL in Silk instead.',
+    adb_unauthorized: 'Accept the USB debugging prompt on the Fire TV, then try again.',
+    adb_offline: 'The Fire TV did not answer on ADB. Check ADB debugging is on and the TV is awake.',
+    no_browser: 'No Silk browser was found on that Fire TV.',
     device_not_found: 'That screen is no longer on the Wi-Fi. Scan again.',
     send_failed: 'The screen did not accept the cast. Is it awake and on the same Wi-Fi?',
     discovery_failed: 'Device discovery failed. Try again.',
@@ -7862,6 +7866,8 @@ function AuraCastRows(props) {
   const urls = cast && Array.isArray(cast.urls) ? cast.urls.filter(u => typeof u === 'string' && u !== url) : []
   const sender = (cast && cast.sender) || null
   const senderReady = Boolean(sender && sender.available)
+  const adbReady = Boolean(sender && sender.adb)
+  const discoverReady = senderReady || adbReady
   const devices = cast && Array.isArray(cast.devices) ? cast.devices : []
 
   const row = (key, label, hint, control) =>
@@ -7935,21 +7941,26 @@ function AuraCastRows(props) {
     children.push(row(
       'cast-devices',
       'Cast devices',
-      senderReady
-        ? 'Chromecast and Cast displays on this Wi-Fi. Scan, then send Aura to one.'
+      discoverReady
+        ? (senderReady
+            ? 'Chromecast, Cast displays and Fire TVs (with ADB debugging on) on this Wi-Fi. Scan, then send Aura to one.'
+            : 'Fire TVs with ADB debugging on this Wi-Fi. Scan, then send Aura to one.')
         : 'Cast-device discovery needs the pychromecast package on this machine. The URL above still works in a TV browser.',
       jsx(Button, {
         size: 'micro', variant: 'outline',
         'aria-label': 'Scan for cast devices',
-        disabled: !senderReady || busy === 'scan',
+        disabled: !discoverReady || busy === 'scan',
         onClick: () => { void scanDevices() },
         children: busy === 'scan' ? 'Scanning…' : 'Scan'
       })
     ))
-    if (senderReady && devices.length) {
+    if (discoverReady && devices.length) {
       for (const device of devices) {
         const name = device.name || 'Cast display'
-        const hint = [device.model, castingTo === device.id ? 'casting' : ''].filter(Boolean).join(' · ')
+        const kind = device.type === 'firetv'
+          ? (adbReady ? 'Fire TV · opens Silk via ADB' : 'Fire TV · needs adb')
+          : ''
+        const hint = [device.model, kind, castingTo === device.id ? 'casting' : ''].filter(Boolean).join(' · ')
         children.push(row(
           'cast-device-' + device.id,
           name,

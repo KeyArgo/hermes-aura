@@ -20,11 +20,19 @@ IPv6 out of the Host guard keeps it exact.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import os
 import secrets
+import shutil
 import socket
 import subprocess
+import threading
 import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("aura.cast")
@@ -39,6 +47,15 @@ CAST_CODE_CHARS = frozenset(CAST_CODE_ALPHABET)
 DISCOVERY_TIMEOUT_S = 3.0
 #: How long the local address list is cached (interfaces can change).
 ADDRESS_TTL_S = 15.0
+
+#: Google Cast is not the only screen on a LAN. Fire TV / Android TV answer
+#: SSDP as a DIAL ``tvdevice`` and can be driven through ADB when the user has
+#: enabled debugging on the device.
+SSDP_GROUP = ("239.255.255.250", 1900)
+DIAL_SEARCH_TARGET = "urn:dial-multiscreen-org:service:dial:1"
+ADB_PORT = 5555
+#: Silk's package id on Fire OS (newer builds) and older Fire TV builds.
+SILK_PACKAGES = ("com.amazon.firebrowsernw", "com.amazon.cloud9")
 
 _ADDRESS_CACHE: dict[str, Any] = {"at": 0.0, "addresses": [], "names": set()}
 
@@ -207,11 +224,190 @@ def _load_pychromecast():
 
 
 def sender_status() -> dict:
-    """Whether the Cast sender can run in this interpreter."""
+    """Whether the Cast / Fire TV senders can run on this machine.
+
+    ``available`` keeps its original meaning (the Cast sender, pychromecast);
+    ``adb`` reports whether Fire TVs can be sent to through Android debug.
+    """
     pc, _ctrl = _load_pychromecast()
+    adb = adb_available()
     if pc is None:
-        return {"available": False, "reason": "pychromecast is not installed"}
-    return {"available": True, "reason": None}
+        return {"available": False, "reason": "pychromecast is not installed", "adb": adb}
+    return {"available": True, "reason": None, "adb": adb}
+
+
+# ---------------------------------------------------------------------------
+# optional Fire TV sender (SSDP discovery + ADB)
+# ---------------------------------------------------------------------------
+
+def adb_path() -> str | None:
+    """Locate the Android platform-tools ``adb`` binary, or None."""
+    override = os.environ.get("AURA_ADB", "").strip()
+    candidates = []
+    if override:
+        candidates.append(shutil.which(override) or override)
+    found = shutil.which("adb")
+    if found:
+        candidates.append(found)
+    candidates.extend((
+        "/opt/homebrew/bin/adb",
+        "/usr/local/bin/adb",
+        "/usr/bin/adb",
+        str(Path.home() / "Library" / "Android" / "sdk" / "platform-tools" / "adb"),
+        str(Path.home() / "platform-tools" / "adb"),
+    ))
+    for path in candidates:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def adb_available() -> bool:
+    return adb_path() is not None
+
+
+def _run_adb(adb: str, args: list[str], timeout: float) -> subprocess.CompletedProcess | None:
+    """Run adb with an argument list (never a shell); None if it could not run."""
+    try:
+        return subprocess.run(
+            [adb, *args], capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _ssdp_dial_responses(timeout: float = 2.0) -> list[tuple[str, str]]:
+    """Return ``(ip, location)`` pairs from DIAL/SSDP responders."""
+    message = (
+        "M-SEARCH * HTTP/1.1\r\n"
+        "HOST: 239.255.255.250:1900\r\n"
+        'MAN: "ssdp:discover"\r\n'
+        "MX: 1\r\n"
+        f"ST: {DIAL_SEARCH_TARGET}\r\n\r\n"
+    ).encode("ascii")
+    seen: dict[str, str] = {}
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        sock.settimeout(0.25)
+        sock.sendto(message, SSDP_GROUP)
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        while time.monotonic() < deadline:
+            try:
+                data, addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            location = ""
+            for line in data.decode("latin-1", "replace").split("\r\n"):
+                if line.lower().startswith("location:"):
+                    location = line.split(":", 1)[1].strip()
+                    break
+            ip = addr[0]
+            if location and ip and ip not in seen:
+                seen[ip] = location
+    except OSError:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return list(seen.items())
+
+
+def _dial_device(ip: str, location: str, timeout: float = 1.5) -> dict | None:
+    """Parse one DIAL description; only Fire TV / Android TV ``tvdevice`` rows."""
+    try:
+        parsed = urllib.parse.urlsplit(location)
+        if parsed.scheme != "http" or parsed.hostname != ip:
+            return None  # only the responder itself may be fetched
+        request = urllib.request.Request(location, headers={"Accept": "text/xml"})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(64 * 1024)
+        root = ET.fromstring(raw)
+    except Exception:  # noqa: BLE001 - a flaky neighbour must not break the scan
+        return None
+    fields: dict[str, str] = {}
+    for node in root.iter():
+        tag = node.tag.rsplit("}", 1)[-1].lower()
+        if tag in ("devicetype", "friendlyname", "manufacturer", "modelname", "udn"):
+            text = "".join(node.itertext()).strip()
+            if text and tag not in fields:
+                fields[tag] = text
+    device_type = fields.get("devicetype", "").lower()
+    manufacturer = fields.get("manufacturer", "")
+    model = fields.get("modelname", "")
+    name = fields.get("friendlyname", "")
+    haystack = f"{manufacturer} {model} {name}".lower()
+    if "tvdevice" not in device_type and "amazon" not in haystack and "fire tv" not in haystack:
+        return None
+    udn = fields.get("udn", "")
+    uid = udn.rsplit(":", 1)[-1] if ":" in udn else ip
+    return {
+        "id": f"firetv:{ip}",
+        "name": name or "Fire TV",
+        "model": model,
+        "manufacturer": manufacturer or "Amazon",
+        "host": ip,
+        "type": "firetv",
+        "uuid": uid,
+    }
+
+
+def _discover_firetv(timeout: float = 2.0) -> list[dict]:
+    devices: list[dict] = []
+    for ip, location in _ssdp_dial_responses(timeout=timeout):
+        try:
+            ipaddress.IPv4Address(ip)
+        except ValueError:
+            continue
+        entry = _dial_device(ip, location)
+        if entry is not None:
+            devices.append(entry)
+    return devices
+
+
+def _send_firetv(host: str, url: str, action: str) -> dict:
+    """Open the receiver URL in Silk on a Fire TV via ADB, or go Home to stop."""
+    try:
+        ip = str(ipaddress.IPv4Address(host))
+    except ValueError:
+        return {"ok": False, "error": "bad_device"}
+    adb = adb_path()
+    if not adb:
+        return {"ok": False, "error": "adb_unavailable"}
+    serial = f"{ip}:{ADB_PORT}"
+    _run_adb(adb, ["connect", serial], timeout=8.0)
+    state = _run_adb(adb, ["-s", serial, "get-state"], timeout=5.0)
+    if state is None:
+        return {"ok": False, "error": "adb_unavailable"}
+    state_text = f"{state.stdout or ''} {state.stderr or ''}".lower()
+    if "unauthorized" in state_text:
+        return {"ok": False, "error": "adb_unauthorized"}
+    if "device" not in state_text.split():
+        return {"ok": False, "error": "adb_offline"}
+    if action == "stop":
+        done = _run_adb(adb, ["-s", serial, "shell", "input", "keyevent", "KEYCODE_HOME"], timeout=5.0)
+        if done is not None and done.returncode == 0:
+            return {"ok": True, "error": None}
+        return {"ok": False, "error": "send_failed"}
+    listed = _run_adb(adb, ["-s", serial, "shell", "pm", "list", "packages"], timeout=8.0)
+    packages = (listed.stdout or "") if listed is not None else ""
+    package = next((p for p in SILK_PACKAGES if f"package:{p}" in packages), None)
+    if not package:
+        return {"ok": False, "error": "no_browser"}
+    started = _run_adb(adb, [
+        "-s", serial, "shell", "am", "start",
+        "-a", "android.intent.action.VIEW", "-d", url, package,
+    ], timeout=12.0)
+    output = f"{started.stdout or ''} {started.stderr or ''}" if started is not None else ""
+    if started is None or started.returncode != 0 or "error:" in output.lower():
+        return {"ok": False, "error": "send_failed"}
+    return {"ok": True, "error": None}
 
 
 def _cast_dict(info: Any) -> dict | None:
@@ -266,34 +462,48 @@ def _discover_infos(pc: Any, timeout: float) -> tuple[list, Any]:
 
 
 def discover(timeout: float = DISCOVERY_TIMEOUT_S) -> dict:
-    """Find Cast display devices on the LAN.
+    """Find Cast displays and Fire TVs on the LAN.
 
-    Returns ``{"devices": [...], "error": None|str}``. The sender being absent
-    is not an error here: the LAN page still works without it.
+    Returns ``{"devices": [...], "error": None|str}``. The senders being absent
+    is not an error here: the LAN page still works without them, and a machine
+    with only adb (no pychromecast) still finds Fire TVs.
     """
+    devices: list[dict] = []
+    error = None
     pc, _ctrl = _load_pychromecast()
-    if pc is None:
-        return {"devices": [], "error": None, "sender": sender_status()}
+    firetv: list[dict] = []
+
+    def _scan_firetv() -> None:
+        try:
+            firetv.extend(_discover_firetv(timeout=min(2.0, float(timeout))))
+        except Exception as exc:  # noqa: BLE001 - one protocol failing must not hide the other
+            logger.debug("aura: fire tv discovery failed (%s)", type(exc).__name__)
+
+    scanner = threading.Thread(target=_scan_firetv, daemon=True)
+    scanner.start()
     browser = None
     try:
-        infos, browser = _discover_infos(pc, timeout)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("aura: cast discovery failed (%s)", type(exc).__name__)
-        return {"devices": [], "error": "discovery_failed", "sender": sender_status()}
-    devices = []
-    try:
-        for info in infos or []:
-            entry = _cast_dict(info)
-            if entry is not None:
-                devices.append(entry)
+        if pc is not None:
+            try:
+                infos, browser = _discover_infos(pc, timeout)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("aura: cast discovery failed (%s)", type(exc).__name__)
+                infos = []
+                error = "discovery_failed"
+            for info in infos or []:
+                entry = _cast_dict(info)
+                if entry is not None:
+                    devices.append(entry)
     finally:
         if browser is not None:
             try:
                 browser.stop_discovery()
             except Exception:  # noqa: BLE001
                 pass
+        scanner.join(timeout=max(0.5, float(timeout) + 1.0))
+    devices.extend(firetv)
     devices.sort(key=lambda d: (d["name"] or "").lower())
-    return {"devices": devices, "error": None, "sender": sender_status()}
+    return {"devices": devices, "error": error, "sender": sender_status()}
 
 
 def send(device_id: str, url: str, action: str = "start",
@@ -310,6 +520,10 @@ def send(device_id: str, url: str, action: str = "start",
         return {"ok": False, "error": "bad_device"}
     if action == "start" and not (isinstance(url, str) and url.startswith("http://")):
         return {"ok": False, "error": "bad_url"}
+    if device_id.startswith("firetv:"):
+        if action == "start":
+            return _send_firetv(device_id.split(":", 1)[1], url, action)
+        return _send_firetv(device_id.split(":", 1)[1], "", action)
     pc, dashcast = _load_pychromecast()
     if pc is None:
         return {"ok": False, "error": "sender_unavailable"}

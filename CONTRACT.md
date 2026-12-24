@@ -366,7 +366,28 @@ persisted: it dies with the server.
   rendered Butterchurn with Aura-shaped audio levels at ~25 fps at 960×540 (non-black pixels,
   no GL errors).
 
-### 13.3 Desktop UI and tests
+### 13.3 Fire TV (SSDP discovery + ADB sender)
+
+- Discovery also sends one SSDP M-SEARCH for `urn:dial-multiscreen-org:service:dial:1` in parallel
+  with the Cast browser window (≤ 2 s). A responder whose description is a DIAL `tvdevice` (or names
+  Amazon / Fire TV) is listed as `{id: "firetv:<ipv4>", name, model, manufacturer, host, type:
+  "firetv", uuid}`. Only a Location on the responder's own IPv4 is fetched (scheme `http`, host
+  equal to the responder), and the response is capped at 64 KiB. Fire TVs are found even without
+  pychromecast; Cast scan still returns Cast devices when only ADB is missing.
+- `POST /api/cast/send` with a `firetv:<ipv4>` device runs the optional `adb` binary
+  (`AURA_ADB`, PATH, common locations) with an argument list, never a shell: `connect <ip>:5555`,
+  `-s <serial> get-state` (`unauthorized` → `adb_unauthorized`; not `device` → `adb_offline`),
+  `pm list packages` to pick Silk (`com.amazon.firebrowsernw`, else `com.amazon.cloud9`; none →
+  `no_browser`), then `am start -a android.intent.action.VIEW -d <receiver url> <package>`.
+  `stop` sends `input keyevent KEYCODE_HOME`. Missing adb → `adb_unavailable`. The host is
+  validated as IPv4 and the URL always comes from the receiver state.
+- `sender` gains `adb: bool` alongside `available`/`reason`; `available` still means the Cast
+  (pychromecast) sender, and the settings UI enables Scan when either is available. Measured on
+  this LAN: an Insignia Fire TV (AFTHY7ABBA) is found over SSDP and opens the page in Silk
+  (`com.amazon.cloud9`) through ADB in ~0.4 s; Silk keeps its own toolbar (the page's
+  `requestFullscreen` attempt is ignored by that build).
+
+### 13.4 Desktop UI and tests
 
 `AuraSettings` gains a "Cast to a screen" section (receiver switch, URL with a copy button,
 Scan, and one Cast/Stop pair per device). It fetches `/api/plugins/aura/cast` when rendered,

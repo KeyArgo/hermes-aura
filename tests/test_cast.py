@@ -28,6 +28,11 @@ from aura_core import config, server
 # helpers
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_lan_firetv(monkeypatch):
+    """Keep Cast tests hermetic: no real SSDP on the LAN."""
+    monkeypatch.setattr(casting, "_discover_firetv", lambda timeout=2.0: [])
+
 @pytest.fixture()
 def live(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -545,7 +550,10 @@ def test_cast_discover_falls_back_and_disconnects_legacy_clients(live, monkeypat
 
 def test_cast_without_pychromecast_reports_unavailable(live, monkeypatch):
     monkeypatch.setattr(casting, "_load_pychromecast", lambda: (None, None))
-    assert casting.sender_status() == {"available": False, "reason": "pychromecast is not installed"}
+    status = casting.sender_status()
+    assert status["available"] is False
+    assert status["reason"] == "pychromecast is not installed"
+    assert isinstance(status["adb"], bool)
     status, payload = http_call(live["port"], "GET", "/api/cast", token=live["token"])
     assert json_body(payload)["sender"]["available"] is False
     status, payload = http_call(live["port"], "POST", "/api/cast/scan", token=live["token"], body={})
@@ -654,3 +662,139 @@ def test_cast_send_rejects_non_http_url():
     assert casting.send("sd-1", "javascript:alert(1)", "start")["error"] == "bad_url"
     assert casting.send("", "http://x/", "start")["error"] == "bad_device"
     assert casting.send("sd-1", "http://x/", "explode")["error"] == "bad_action"
+
+
+# ---------------------------------------------------------------------------
+# Fire TV sender (SSDP DIAL discovery + ADB)
+# ---------------------------------------------------------------------------
+
+def _dial_xml(device_type, name, manufacturer, model, udn="uuid:37effab6-73d7-3420-ad62-ee16c0026505"):
+    return (
+        '<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>'
+        f"<deviceType>{device_type}</deviceType><friendlyName>{name}</friendlyName>"
+        f"<manufacturer>{manufacturer}</manufacturer><modelName>{model}</modelName>"
+        f"<UDN>{udn}</UDN></device></root>"
+    ).encode()
+
+
+def _dial_response(body):
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n):
+            return body
+
+    return Resp()
+
+
+def test_firetv_dial_description_maps_a_tv_device(monkeypatch):
+    xml = _dial_xml("urn:schemas-upnp-org:device:tvdevice:1", "Tony's 2nd Fire TV",
+                    "INSIGNIA", "NS-50F501NA26")
+    monkeypatch.setattr(casting.urllib.request, "urlopen", lambda req, timeout=0: _dial_response(xml))
+    entry = casting._dial_device("192.168.4.23", "http://192.168.4.23:60000/dd.xml")
+    assert entry == {
+        "id": "firetv:192.168.4.23",
+        "name": "Tony's 2nd Fire TV",
+        "model": "NS-50F501NA26",
+        "manufacturer": "INSIGNIA",
+        "host": "192.168.4.23",
+        "type": "firetv",
+        "uuid": "37effab6-73d7-3420-ad62-ee16c0026505",
+    }
+
+
+def test_firetv_dial_ignores_non_firetv_and_foreign_hosts(monkeypatch):
+    calls = []
+    monkeypatch.setattr(casting.urllib.request, "urlopen", lambda *a, **k: calls.append(1))
+    assert casting._dial_device("192.168.4.23", "http://192.168.4.99:60000/dd.xml") is None
+    assert casting._dial_device("192.168.4.23", "ftp://192.168.4.23:60000/dd.xml") is None
+    assert calls == [], "a foreign Location must not be fetched"
+
+    clock = _dial_xml("urn:dial-multiscreen-org:device:dial:1", "Bedroom clock", "LENOVO",
+                      "Lenovo Smart Clock", udn="uuid:f4c6c776-6589-49c8-2143-3aa27c34c9c4")
+    monkeypatch.setattr(casting.urllib.request, "urlopen", lambda req, timeout=0: _dial_response(clock))
+    assert casting._dial_device("192.168.4.43", "http://192.168.4.43:8008/ssdp/device-desc.xml") is None
+
+
+def test_discover_merges_firetv_without_pychromecast(monkeypatch):
+    monkeypatch.setattr(casting, "_load_pychromecast", lambda: (None, None))
+    monkeypatch.setattr(casting, "_discover_firetv", lambda timeout=2.0: [{
+        "id": "firetv:192.168.4.23", "name": "Fire TV", "model": "AFT",
+        "manufacturer": "Amazon", "host": "192.168.4.23", "type": "firetv", "uuid": "u",
+    }])
+    result = casting.discover(timeout=0.1)
+    assert [d["id"] for d in result["devices"]] == ["firetv:192.168.4.23"]
+    assert result["error"] is None
+    assert result["sender"]["available"] is False
+
+
+def _fake_adb(monkeypatch, handlers):
+    """Install a fake adb runner. handlers: list of (substring, (rc, out, err))."""
+    calls = []
+    monkeypatch.setattr(casting, "adb_path", lambda: "/fake/adb")
+
+    def run(adb, args, timeout):
+        calls.append(args)
+        joined = " ".join(args)
+        for needle, (rc, out, err) in handlers:
+            if needle in joined:
+                return types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(casting, "_run_adb", run)
+    return calls
+
+
+def test_send_firetv_opens_the_url_in_silk(monkeypatch):
+    calls = _fake_adb(monkeypatch, [
+        ("get-state", (0, "device\n", "")),
+        ("pm list packages", (0, "package:com.amazon.cloud9\npackage:com.amazon.other\n", "")),
+        ("am start", (0, "Starting: Intent { act=android.intent.action.VIEW }\n", "")),
+    ])
+    url = "http://192.168.4.25:56776/c/ABCDEFGH"
+    result = casting.send("firetv:192.168.4.23", url, "start")
+    assert result == {"ok": True, "error": None}
+    assert calls[0] == ["connect", "192.168.4.23:5555"]
+    assert ["-s", "192.168.4.23:5555", "get-state"] in calls
+    launch = next(c for c in calls if "am start" in " ".join(c))
+    assert launch[:4] == ["-s", "192.168.4.23:5555", "shell", "am"]
+    assert "-d" in launch and url in launch
+    assert launch[-1] == "com.amazon.cloud9"
+
+
+def test_send_firetv_reports_unauthorized_without_launching(monkeypatch):
+    calls = _fake_adb(monkeypatch, [("get-state", (1, "", "error: device unauthorized.\n"))])
+    result = casting.send("firetv:192.168.4.23", "http://192.168.4.25:56776/c/ABCDEFGH", "start")
+    assert result == {"ok": False, "error": "adb_unauthorized"}
+    assert not any("am start" in " ".join(c) for c in calls)
+
+
+def test_send_firetv_requires_silk(monkeypatch):
+    calls = _fake_adb(monkeypatch, [
+        ("get-state", (0, "device\n", "")),
+        ("pm list packages", (0, "package:com.amazon.webview.chromium\n", "")),
+    ])
+    result = casting.send("firetv:192.168.4.23", "http://192.168.4.25:56776/c/ABCDEFGH", "start")
+    assert result == {"ok": False, "error": "no_browser"}
+    assert not any("am start" in " ".join(c) for c in calls)
+
+
+def test_send_firetv_stop_goes_home(monkeypatch):
+    calls = _fake_adb(monkeypatch, [("get-state", (0, "device\n", ""))])
+    result = casting.send("firetv:192.168.4.23", "", "stop")
+    assert result == {"ok": True, "error": None}
+    assert any("KEYCODE_HOME" in " ".join(c) for c in calls)
+    assert not any("am start" in " ".join(c) for c in calls)
+
+
+def test_send_firetv_needs_adb_and_a_valid_address(monkeypatch):
+    monkeypatch.setattr(casting, "adb_path", lambda: None)
+    assert casting.send("firetv:192.168.4.23", "http://192.168.4.25:56776/c/ABCDEFGH", "start") == {
+        "ok": False, "error": "adb_unavailable"}
+    monkeypatch.setattr(casting, "adb_path", lambda: "/fake/adb")
+    assert casting.send("firetv:not-an-ip", "http://192.168.4.25:56776/c/ABCDEFGH", "start") == {
+        "ok": False, "error": "bad_device"}

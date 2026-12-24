@@ -2616,6 +2616,26 @@
   // boot
   // ---------------------------------------------------------------------------
 
+  // A TV browser (Silk, a Cast page in a browser tab) often keeps its toolbar
+  // on screen. Fullscreen is allowed here — there is no chrome to preserve —
+  // so try on load and again on the first remote OK / click.
+  function setupCastFullscreen() {
+    if (!CAST) return;
+    const el = document.documentElement;
+    const request = () => {
+      try {
+        const fn = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (fn && !(document.fullscreenElement || document.webkitFullscreenElement)) {
+          const out = fn.call(el);
+          if (out && typeof out.catch === 'function') out.catch(() => {});
+        }
+      } catch (_) { /* not allowed: the browser keeps its chrome */ }
+    };
+    window.addEventListener('pointerdown', request, { passive: true });
+    window.addEventListener('keydown', request);
+    request();
+  }
+
   async function boot() {
     dom.root = document.getElementById('aura-root');
     dom.stage = document.getElementById('aura-stage');
@@ -2652,6 +2672,7 @@
       });
     }
 
+    setupCastFullscreen();
     bindControls();
     observeResize();
     resizeCanvas();

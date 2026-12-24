@@ -148,12 +148,21 @@ same page and the Mac keeps doing the listening.
 
 Open **Settings → Plugins → Aura** (or the Aura page) and find **Cast to a screen**.
 
-- **Fire TV / a smart TV with a browser**: switch **Cast receiver** on, then type the URL
-  (`http://<your-mac>:<port>/c/<8-character code>`) into the TV's browser — on Fire TV that is Silk,
-  which you can pin as a web app. The receiver closes when Hermes restarts, so the URL is only valid
-  while the switch is on.
+- **Fire TV**: turn on **ADB debugging** on the Fire TV (Settings → My Fire TV → Developer options),
+  install `adb` (Android platform-tools) on the Mac if you have not, and accept the debugging prompt
+  on the TV once. With the receiver on, click **Scan** and then **Cast** next to the Fire TV — it
+  opens Silk at the receiver URL. Without ADB, type the URL
+  (`http://<your-mac>:<port>/c/<8-character code>`) into Silk yourself; you can pin it as a web app.
+  Silk keeps its toolbar on screen; the page tries fullscreen on the first click, which this Fire
+  TV build ignores.
 - **Chromecast and Cast displays**: with the receiver on, click **Scan**, then **Cast** next to the
-  screen. The screen opens the page through the DashCast receiver. **Stop** closes it.
+  screen. The screen opens the page through the DashCast receiver. **Stop** closes it (Fire TV goes
+  to the home screen).
+
+Fire TV discovery uses SSDP (Amazon's DIAL responder), not Google Cast, so Fire TVs appear in Scan
+as their own rows; sending requires ADB debugging enabled on the TV, and Aura only runs `adb connect`
+plus a fixed set of commands (`get-state`, `pm list packages`, `am start` the receiver URL in Silk,
+`input keyevent KEYCODE_HOME` for Stop).
 
 Cast is read-only by design: a screen showing Aura cannot change your settings or play anything, and
 the cast page has no controls. The receiver is off by default, binds an ephemeral port only while on,
@@ -305,7 +314,7 @@ cannot start, Aura shows an accent-only fallback.
 | Plex | Not built. A direct stream URL works; the server integration is not written. |
 | Playlists | Resolved by reading the public playlist page — no API key, no OAuth. Public and unlisted lists only; private/account lists need Google sign-in and are unsupported. |
 | Privacy | Audio is analysed in memory and never written or sent. No account, no telemetry. |
-| Cast | A second screen needs a browser with **WebGL 2** (Fire TV Silk, smart TVs, phones, Cast displays like the Lenovo Smart Display; original Chromecast dongles have only WebGL 1 and show a message). Cast devices need `pychromecast` (installed with the plugin); the receiver URL also works in any TV browser. |
+| Cast | A second screen needs a browser with **WebGL 2** (Fire TV Silk, smart TVs, phones, Cast displays like the Lenovo Smart Display; original Chromecast dongles have only WebGL 1 and show a message). Cast devices need `pychromecast` (installed with the plugin); Fire TVs need `adb` on the Mac and ADB debugging on the TV; the receiver URL also works in any TV browser. |
 
 ---
 
