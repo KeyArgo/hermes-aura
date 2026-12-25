@@ -2752,8 +2752,16 @@
       return;
     }
 
-    const health = await getJson('/healthz');
-    if (health.status === 401) {
+    let health = null;
+    // A 401 here is often the dashboard session expiring mid-re-auth (the
+    // SPA refreshes it within a second), not a bad Aura token. Retry with
+    // backoff before treating it as a token problem.
+    for (const delay of [0, 400, 900, 1600]) {
+      if (delay) await new Promise((r) => setTimeout(r, delay));
+      health = await getJson('/healthz');
+      if (health && health.status !== 401) break;
+    }
+    if (!health || health.status === 401) {
       block('token', 'Aura refused this token (401) — reopen it from the plugin.');
       socket.state = 'refused';
     } else if (health.ok && health.json) {

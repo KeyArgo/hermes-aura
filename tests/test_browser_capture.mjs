@@ -71,6 +71,13 @@ check('share click lazily inits audio when boot skipped it', () => {
   assert.match(PAGE, /try \{ await initAudio\(\); \} catch/)
 })
 
+check('boot retries a 401 health check before blocking on token', () => {
+  // The dashboard session often expires mid-re-auth; a single 401 used to
+  // pin the token blocker forever.
+  assert.match(PAGE, /for \(const delay of \[0, 400, 900, 1600\]\)/)
+  assert.match(PAGE, /if \(health && health\.status !== 401\) break/)
+})
+
 check('boot inits audio even when the token blocker is set', () => {
   assert.match(PAGE, /Audio init needs no token; only the socket does/)
 })
