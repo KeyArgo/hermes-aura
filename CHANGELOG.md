@@ -14,7 +14,8 @@
   dependency; the receiver URL still works if it is absent. Fire TVs (which are not Cast devices)
   are discovered over SSDP/DIAL and open the page in Silk through `adb` when ADB debugging is enabled
   on the TV and `adb` is installed on the host; the Fire TV is held awake during the cast and its
-  sleep setting restored on Stop. Contract: CONTRACT.md §13.
+  sleep setting restored on Stop. When the TV's ADB port is closed, Cast reports that the Fire TV did
+  not answer on ADB instead of claiming no Silk browser was found. Contract: CONTRACT.md §13.
 
 ## 1.0.3 — 2026-11-25
 

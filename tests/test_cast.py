@@ -779,6 +779,16 @@ def test_send_firetv_reports_unauthorized_without_launching(monkeypatch):
     assert not any("am start" in " ".join(c) for c in calls)
 
 
+def test_send_firetv_reports_offline_when_adb_refuses_connection(monkeypatch):
+    calls = _fake_adb(monkeypatch, [
+        ("connect", (1, "", "failed to connect to '192.168.4.23:5555': Connection refused\n")),
+        ("get-state", (1, "", "error: device '192.168.4.23:5555' not found\n")),
+    ])
+    result = casting.send("firetv:192.168.4.23", "http://192.168.4.25:56776/c/ABCDEFGH", "start")
+    assert result == {"ok": False, "error": "adb_offline"}
+    assert not any("am start" in " ".join(c) for c in calls)
+
+
 def test_send_firetv_requires_silk(monkeypatch):
     calls = _fake_adb(monkeypatch, [
         ("get-state", (0, "device\n", "")),

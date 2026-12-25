@@ -391,7 +391,11 @@ def _send_firetv(host: str, url: str, action: str) -> dict:
     state_text = f"{state.stdout or ''} {state.stderr or ''}".lower()
     if "unauthorized" in state_text:
         return {"ok": False, "error": "adb_unauthorized"}
-    if "device" not in state_text.split():
+    # get-state must succeed and print exactly "device". Searching the whole
+    # text for the token "device" matches adb's own error message
+    # ("error: device '1.2.3.4:5555' not found") and reports no_browser
+    # instead of adb_offline when the TV's ADB port is closed.
+    if state.returncode != 0 or (state.stdout or "").strip() != "device":
         return {"ok": False, "error": "adb_offline"}
     if action == "stop":
         done = _run_adb(adb, ["-s", serial, "shell", "input", "keyevent", "KEYCODE_HOME"], timeout=5.0)
