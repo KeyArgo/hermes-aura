@@ -19,9 +19,11 @@
 - **Adaptive quality on weak GPUs (Fire TV)**: the quality ladder now also measures the spacing
   between delivered frames, so a preset whose GPU work stalls presentation is caught even when
   `render()` returns instantly. Hardware GPUs keep the 30 fps budget at every rung and only lower
-  the drawing resolution; a preset still far over budget during automatic rotation is swapped for
-  another instead of blurring the picture, and automatic picks skip presets that already failed on
-  this device. Startup jank is ignored for 5 s and every quality step or preset change drops the
+  the drawing resolution; a preset more than 2× over budget at full resolution (4× further down the
+  ladder) is swapped for another during automatic rotation (at most two swaps per quality level)
+  instead of blurring the picture, and automatic picks skip presets that already failed on this
+  device. Startup jank and preset crossfades are ignored (the grace ends with the blend, and the
+  samples collected during it are dropped once) and every quality step or preset change drops the
   old samples, so one slow opening preset no longer cascades to the floor and shows the
   "Rendering is slow" notice on a screen that renders other presets at a steady 30 fps.
 

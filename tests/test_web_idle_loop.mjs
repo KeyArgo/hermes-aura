@@ -513,12 +513,11 @@ await record('g. an automatic quality step drops the stale samples instead of ca
   page.aura._frameTimes.length = 0
   for (let j = 0; j < 120; j += 1) page.aura._frameTimes.push(300)
   const before = page.aura._quality ? page.aura._quality.degradeLevel : null
+  assert.notEqual(before, null, 'the quality hook is missing — the test cannot verify the step')
   page.aura.evaluateDegrade()
-  if (before !== null) {
-    assert.ok(page.aura._quality.degradeLevel > before, 'the ladder did not step down on slow frames')
-    assert.equal(page.aura._frameTimes.length, 0,
-      'slow samples taken at the heavier step survived the step and can cascade it')
-  }
+  assert.ok(page.aura._quality.degradeLevel > before, 'the ladder did not step down on slow frames')
+  assert.equal(page.aura._frameTimes.length, 0,
+    'slow samples taken at the heavier step survived the step and can cascade it')
 })
 
 await record('h. a reduced-motion change re-measures: the dense probe window opens', async () => {

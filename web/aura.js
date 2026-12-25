@@ -174,6 +174,7 @@
     degradeLevel: 0,
     goodStreak: 0,
     floorSlowStreak: 0,
+    rotationsAtLevel: 0,
     perfLimited: false,
     degradedToFallback: false
   };
@@ -202,6 +203,7 @@
   const LOOP_SETTLE_MS = 5000;
   let probeWarmUntil = 0;
   let perfGraceUntil = 0;
+  let perfGraceCleared = true;
 
   const dom = {};
   const audio = {
@@ -1013,9 +1015,13 @@
       state.presetFamily = meta ? meta.family : null;
       state.presetStrobe = meta ? meta.strobe : false;
       // A different preset has a different GPU cost: the previous one's samples
-      // must not decide whether this one gets degraded.
+      // must not decide whether this one gets degraded. During the crossfade
+      // Butterchurn renders both presets, so that overlap is not this preset's
+      // cost either: ignore measurements until the blend has finished.
       resetPerfSamples();
       quality.floorSlowStreak = 0;
+      perfGraceUntil = Math.max(perfGraceUntil, now() + clamp(blend, 0, 8000) + 500);
+      perfGraceCleared = false;
       // anchor=false: a mood-driven choice, not the user's/server's selection —
       // the idle restore blends back to state.presetAnchor.
       if (anchor !== false) state.presetAnchor = name;
@@ -1033,7 +1039,8 @@
   function moodPresetHousekeeping(changed) {
     if (!changed || !catalog.presets.length) return;
     if (mood.current === 'idle') {
-      if (state.presetAnchor && state.presetName !== state.presetAnchor) {
+      if (state.presetAnchor && !slowPresets.has(state.presetAnchor)
+          && state.presetName !== state.presetAnchor) {
         loadPresetByName(state.presetAnchor, MOOD_BLEND_MS + 800, false);
       }
       return;
@@ -1464,6 +1471,7 @@
     quality.fpsCap = ladder[quality.degradeLevel].fps;
     if (state.reducedMotion) quality.fpsCap = Math.min(quality.fpsCap, 30);
     quality.floorSlowStreak = 0;
+    quality.rotationsAtLevel = 0;
     resetPerfSamples();
     // Only a quality change the user asked for re-opens the dense probe
     // window (which also drops the old samples). The automatic ladder steps
@@ -1472,9 +1480,12 @@
   }
 
   // Swap to another preset when the current one is hopeless on this GPU and
-  // rotation is on. Returns true when a new preset was loaded.
+  // rotation is on. Returns true when a new preset was loaded. Bounded to two
+  // swaps per quality level: when every preset is this slow the resolution
+  // ladder must get a turn instead of the page spinning through presets.
   function rotateAwayFromSlowPreset() {
     if (!state.autoPreset || !viz) return false;
+    if (quality.rotationsAtLevel >= 2) return false;
     const current = state.presetName;
     if (typeof current !== 'string' || !current) return false;
     slowPresets.add(current);
@@ -1485,6 +1496,9 @@
       const name = presetBag.draw(pool, current);
       if (!name) break;
       if (!loadPresetByName(name, 300, false)) continue;
+      // The rejected preset must not come back as the idle anchor.
+      if (state.presetAnchor === current) state.presetAnchor = name;
+      quality.rotationsAtLevel += 1;
       resetPerfSamples();
       return true;
     }
@@ -1511,6 +1525,7 @@
       // this a transient stall would leave the backdrop permanently tiny.
       quality.goodStreak += 1;
       quality.floorSlowStreak = 0;
+      quality.rotationsAtLevel = 0;
       if (quality.goodStreak >= 6 && quality.degradeLevel > 0) {
         quality.goodStreak = 0;
         quality.perfLimited = false;
@@ -1522,10 +1537,14 @@
       return;
     }
     quality.goodStreak = 0;
-    // A preset more than 4x over budget (under a quarter of the frame rate) is
-    // hopeless here: lowering resolution would blur the picture for many steps
-    // before it recovered. In automatic rotation, swap the preset instead.
-    if (p50 > budget * 4 && rotateAwayFromSlowPreset()) return;
+    // At full resolution a preset more than 2x over budget (under 2/3 of the
+    // frame rate) is a bad fit for this GPU: reducing resolution would blur the
+    // picture for many steps before it recovered. Further down the ladder the
+    // reduced size is already the trade, so only a preset more than 4x over
+    // budget is swapped there. Rotation is bounded per level; if every preset
+    // is this slow the ladder gets its turn instead.
+    const hopeless = p50 > budget * (quality.degradeLevel === 0 ? 2 : 4);
+    if (hopeless && rotateAwayFromSlowPreset()) return;
     const ladder = degradeLadder();
     const next = Math.min(quality.degradeLevel + 1, ladder.length - 1);
     if (next === quality.degradeLevel) {
@@ -1592,6 +1611,14 @@
       return;
     }
     renderErrorStreak = 0;
+    // The grace window ends between two evaluations (which run every 20
+    // frames): drop everything measured during startup or a crossfade once,
+    // before the first steady-state frame is recorded, or those samples would
+    // still reach the next evaluation.
+    if (!perfGraceCleared && now() >= perfGraceUntil) {
+      resetPerfSamples();
+      perfGraceCleared = true;
+    }
     // Spacing from the previous delivered frame: a fast render() with a late
     // next tick means the GPU stalled presentation (the fire-and-forget render
     // queue hides that from frameTimes). Long gaps are pauses, not stalls.
@@ -1652,7 +1679,8 @@
     // decide anything. This and a user-requested quality change are the only
     // paths.
     openProbeWarmWindow();
-    perfGraceUntil = now() + LOOP_SETTLE_MS;
+    perfGraceUntil = Math.max(perfGraceUntil, now() + LOOP_SETTLE_MS);
+    perfGraceCleared = false;
     resetPerfSamples();
     rafId = requestAnimationFrame(loop);
   }
