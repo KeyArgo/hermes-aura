@@ -2216,9 +2216,12 @@
   // websocket
   // ---------------------------------------------------------------------------
 
-  function wsUrl() {
+  function wsUrl(withToken) {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return proto + '//' + location.host + '/api/stream?token=' + encodeURIComponent(TOKEN);
+    const base = proto + '//' + location.host + '/api/stream';
+    // The gate forbids URL credentials when a plugin ticket is presented;
+    // the ticket alone authorises the dial.
+    return withToken ? base + '?token=' + encodeURIComponent(TOKEN) : base;
   }
 
   function handleText(raw) {
@@ -2315,8 +2318,8 @@
     let ws;
     try {
       ws = ticket
-        ? new WebSocket(wsUrl(), ['hermes-plugin-v1', 'hermes-plugin-ticket.' + ticket])
-        : new WebSocket(wsUrl());
+        ? new WebSocket(wsUrl(false), ['hermes-plugin-v1', 'hermes-plugin-ticket.' + ticket])
+        : new WebSocket(wsUrl(true));
     } catch (e) {
       recordError(e);
       scheduleReconnect();

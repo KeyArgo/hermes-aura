@@ -79,6 +79,11 @@ check('boot retries a 401 health check before blocking on token', () => {
   assert.match(PAGE, /if \(health && health\.status !== 401\) break/)
 })
 
+check('ticket dials omit the token query', () => {
+  // The WS gate rejects URL credentials when a plugin ticket is presented.
+  assert.match(PAGE, /new WebSocket\(wsUrl\(false\), \['hermes-plugin-v1', 'hermes-plugin-ticket\.' \+ ticket\]\)/)
+})
+
 check('connect mints a plugin socket ticket for browser dials', () => {
   // Without the hermes-plugin-ticket subprotocol the Webapp WS gate
   // closes browser dials with 4401 and the visual never gets frames.
