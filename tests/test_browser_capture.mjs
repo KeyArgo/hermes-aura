@@ -28,8 +28,9 @@ function check(name, fn) {
   }
 }
 
-check('share button exists in the page', () => {
-  assert.match(HTML, /id="aura-share-audio"/)
+check('share button exists in the controls bar', () => {
+  // Menu button, not a floating pill over the visualization.
+  assert.match(HTML, /<div id="aura-controls">[\s\S]*id="aura-share-audio"[\s\S]*<\/div>/)
   assert.match(PAGE, /dom\.shareAudio = document\.getElementById\('aura-share-audio'\)/)
 })
 

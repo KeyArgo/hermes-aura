@@ -262,13 +262,9 @@
   }
 
   #aura-share-audio {
-    position: fixed;
-    right: 12px;
-    bottom: 12px;
-    z-index: 5;
     appearance: none;
     border: 1px solid color-mix(in srgb, var(--aura-accent) 55%, transparent);
-    background: color-mix(in srgb, var(--aura-bg) 72%, transparent);
+    background: transparent;
     color: var(--aura-accent);
     border-radius: 999px;
     padding: 5px 14px;
@@ -277,6 +273,7 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
     cursor: pointer;
+    white-space: nowrap;
   }
   #aura-share-audio[aria-pressed="true"] {
     background: color-mix(in srgb, var(--aura-accent) 22%, transparent);
@@ -361,11 +358,9 @@
       <option value="both" selected>Designs + music</option>
       <option value="music">Music only</option>
     </select>
+    <button id="aura-share-audio" type="button" aria-pressed="false">Share this machine's audio</button>
     <button id="aura-toggle" type="button" aria-pressed="true">On</button>
   </div>
-  <!-- Outside #aura-controls on purpose: overlay mode hides that panel, and
-       browser capture must stay reachable there. -->
-  <button id="aura-share-audio" type="button" aria-pressed="false">Share this machine's audio</button>
 </div>
 
 <script src="vendor/butterchurn.min.js"></script>
