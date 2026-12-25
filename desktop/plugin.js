@@ -960,7 +960,7 @@ function AuraFilm({ placement, src }) {
     src: source,
     title: 'Aura film',
     sandbox: 'allow-scripts allow-same-origin allow-presentation',
-    allow: 'autoplay; fullscreen; encrypted-media; picture-in-picture',
+    allow: 'autoplay; fullscreen; encrypted-media; picture-in-picture; display-capture',
     referrerPolicy: 'no-referrer',
     // The frame's own page boots silent, so the audio channel is restarted
     // here when its document is ready.

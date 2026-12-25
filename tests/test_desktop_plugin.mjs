@@ -1335,7 +1335,7 @@ const newestGlassCss = () => {
       const element = renderContribution({ render: () => film[0] })
       assert.equal(element.type, 'iframe', 'the panel film is not an iframe')
       assert.equal(element.props.sandbox, 'allow-scripts allow-same-origin allow-presentation')
-      assert.equal(element.props.allow, 'autoplay; fullscreen; encrypted-media; picture-in-picture')
+      assert.equal(element.props.allow, 'autoplay; fullscreen; encrypted-media; picture-in-picture; display-capture')
       assert.equal(hostIframes().length, 0, 'the panel film was appended to the host body')
     } finally {
       stop()

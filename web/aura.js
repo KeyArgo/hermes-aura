@@ -143,6 +143,9 @@
     // own internal motion with nothing playing. lastAudioAt is a page-clock ms.
     lastAudioAt: 0,
     renderPaused: false,
+    // Browser-side capture (getDisplayMedia): when true, local PCM drives the
+    // visual and server PCM frames are dropped instead of overwriting it.
+    browserCapture: false,
     canvas: { w: 0, h: 0, cssW: 0, cssH: 0 }
   };
 
@@ -274,8 +277,11 @@
   }
 
   async function getJson(path, opts) {
+    // No Authorization header: every path is rewritten to /view, where the
+    // proxy injects the Aura token server-side. A client Bearer here is
+    // treated by the dashboard auth gate as an (invalid) session token and
+    // 401s before the proxy ever sees the request.
     const headers = Object.assign({ Accept: 'application/json' }, (opts && opts.headers) || {});
-    if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
     try {
       const res = await fetchWithTimeout(path, Object.assign({}, opts, { headers }));
       let body = null;
@@ -287,8 +293,8 @@
   }
 
   async function postControl(payload) {
+    // No Authorization header — see getJson: the /view proxy injects it.
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-    if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
     try {
       const res = await fetchWithTimeout('/api/control', {
         method: 'POST',
@@ -2061,7 +2067,11 @@
     };
   }
 
-  function feedPcm(frame) {
+  function feedPcm(frame, local) {
+    // Browser capture owns the ring buffer while active: server frames (the
+    // halo container has no loopback, so they are silence) must not overwrite
+    // the audio the user just shared from their own machine.
+    if (state.browserCapture && !local) return;
     const samples = frame.samples;
     // Trust the samples, not the server's stale silence bit. A quiet monitor
     // capture can be flagged silent for up to 100 ms (features are stale), and
@@ -2091,12 +2101,127 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Browser-side capture: pull audio from the machine running this browser.
+  //
+  // The halo container has no PipeWire/PulseAudio and cannot see host audio,
+  // so the only loopback available is the browser's own. getDisplayMedia with
+  // audio (Chrome: pick a tab/window/screen and tick "Share audio") gives a
+  // MediaStream of what that machine is playing. Video tracks are stopped
+  // immediately — only audio is used, and nothing leaves the page: samples go
+  // straight into the same feedPcm() path as server PCM, never uploaded.
+  // Requires a secure context (HTTPS via NPM, or localhost) and a user
+  // gesture; Firefox/Safari do not offer tab audio this way.
+  // ---------------------------------------------------------------------------
+
+  let browserCap = null; // { stream, source, tap, mute, seq }
+  const CAPTURE_NONE_BROWSER = 'Browser audio — sharing this machine\'s sound. Stop sharing to return to the server source.';
+
+  function setShareButton() {
+    if (!dom.shareAudio) return;
+    dom.shareAudio.textContent = state.browserCapture ? 'Stop sharing audio' : 'Share this machine\'s audio';
+    dom.shareAudio.setAttribute('aria-pressed', state.browserCapture ? 'true' : 'false');
+  }
+
+  async function startBrowserCapture() {
+    if (state.browserCapture || browserCap) return;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      showMessage('This browser cannot share audio (needs a Chromium browser — Chrome, Brave, Edge — over HTTPS).', 'warn');
+      return;
+    }
+    if (!audio.ctx) {
+      // Boot may have skipped initAudio (e.g. a token 401 gated it); a click
+      // is a user gesture, which is exactly when an AudioContext may start.
+      try { await initAudio(); } catch (_) { /* fall through to the message */ }
+    }
+    if (!audio.ctx) {
+      showMessage('Audio is not ready yet — try again in a moment.', 'warn');
+      return;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+    } catch (e) {
+      // User cancelled the picker, or the browser refused: not an error state.
+      if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return;
+      showMessage('Could not start audio sharing — pick a tab or window and tick "Share audio".', 'warn');
+      return;
+    }
+    const audioTracks = stream.getAudioTracks();
+    if (!audioTracks.length) {
+      stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      showMessage('No audio in that share — tick "Share audio" / "Share tab audio" and try again.', 'warn');
+      return;
+    }
+    // Video was only needed to unlock audio capture in Chrome; discard it.
+    stream.getVideoTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+    try {
+      await audio.ctx.resume();
+      const source = audio.ctx.createMediaStreamSource(new MediaStream(audioTracks));
+      const tap = audio.ctx.createScriptProcessor(4096, 1, 1);
+      const mute = audio.ctx.createGain();
+      mute.gain.value = 0; // HARD RULE: captured audio never reaches the speakers.
+      source.connect(tap);
+      tap.connect(mute);
+      mute.connect(audio.ctx.destination);
+      browserCap = { stream, source, tap, mute, seq: 0 };
+      tap.onaudioprocess = (event) => {
+        if (!browserCap) return;
+        const input = event.inputBuffer.getChannelData(0);
+        const samples = new Float32Array(input);
+        browserCap.seq += 1;
+        feedPcm({ samples, rate: audio.ctx.sampleRate, seq: browserCap.seq, silence: false }, true);
+      };
+      audioTracks.forEach((t) => t.addEventListener('ended', stopBrowserCapture));
+      state.browserCapture = true;
+      unblock('capture');
+      state.captureNotice = CAPTURE_NONE_BROWSER;
+      state.ambientFallback = false;
+      applyMotionMix();
+      if (!viz) initViz();
+      else startLoop();
+      setShareButton();
+      renderStatus();
+    } catch (e) {
+      recordError(e);
+      stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      browserCap = null;
+      showMessage('Audio sharing could not start in this browser.', 'warn');
+    }
+  }
+
+  function stopBrowserCapture() {
+    if (!browserCap) {
+      state.browserCapture = false;
+      setShareButton();
+      return;
+    }
+    const cap = browserCap;
+    browserCap = null;
+    state.browserCapture = false;
+    try { cap.tap.onaudioprocess = null; } catch (_) {}
+    try { cap.source.disconnect(); } catch (_) {}
+    try { cap.tap.disconnect(); } catch (_) {}
+    try { cap.mute.disconnect(); } catch (_) {}
+    cap.stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+    setShareButton();
+    // Restore whatever the server source implies (capture=none blocks music
+    // mode, falls back to ambient designs otherwise).
+    syncCaptureFallback(state.capture);
+  }
+
+  // ---------------------------------------------------------------------------
   // websocket
   // ---------------------------------------------------------------------------
 
-  function wsUrl() {
+  function wsUrl(withToken) {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return proto + '//' + location.host + '/api/stream?token=' + encodeURIComponent(TOKEN);
+    const base = proto + '//' + location.host + '/api/stream';
+    // The gate forbids URL credentials when a plugin ticket is presented;
+    // the ticket alone authorises the dial.
+    return withToken ? base + '?token=' + encodeURIComponent(TOKEN) : base;
   }
 
   function handleText(raw) {
@@ -2154,7 +2279,25 @@
     feedPcm(frame);
   }
 
-  function connect() {
+  async function mintPluginTicket() {
+    // Browser dials on the Webapp surface are refused (4401) without a
+    // one-use plugin socket ticket. Cookie-authenticated; no Bearer (see
+    // getJson). Falls back to a plain dial on loopback/desktop surfaces.
+    try {
+      // Built from parts: the /view rewriter would otherwise prefix this
+      // dashboard-root path with the plugin proxy.
+      const res = await fetchWithTimeout(
+        '/api' + '/webapp/socket-ticket?socket=plugin&plugin=aura',
+        { method: 'POST', headers: { Accept: 'application/json' } });
+      if (!res.ok) return null;
+      const body = await res.json();
+      return typeof body.ticket === 'string' && body.ticket ? body.ticket : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function connect() {
     if (blockers.has('token')) {
       socket.state = 'refused';
       renderStatus();
@@ -2169,9 +2312,14 @@
     }
     socket.state = socket.attempt === 0 ? 'connecting' : 'reconnecting';
     renderStatus();
+    const ticket = await mintPluginTicket();
+    // A reconnect scheduled while the mint was in flight must not double-dial.
+    if (socket.ws && (socket.ws.readyState === WebSocket.CONNECTING || socket.ws.readyState === WebSocket.OPEN)) return;
     let ws;
     try {
-      ws = new WebSocket(wsUrl());
+      ws = ticket
+        ? new WebSocket(wsUrl(false), ['hermes-plugin-v1', 'hermes-plugin-ticket.' + ticket])
+        : new WebSocket(wsUrl(true));
     } catch (e) {
       recordError(e);
       scheduleReconnect();
@@ -2371,6 +2519,18 @@
 
   function syncCaptureFallback(capture) {
     state.capture = capture;
+    if (state.browserCapture) {
+      // Browser capture is the live source; server capture state is irrelevant
+      // until sharing stops (stopBrowserCapture re-runs this).
+      unblock('capture');
+      state.captureNotice = CAPTURE_NONE_BROWSER;
+      state.ambientFallback = false;
+      applyMotionMix();
+      if (!viz) initViz();
+      else startLoop();
+      renderStatus();
+      return;
+    }
     if (capture === 'none' && state.motion !== 'music') {
       // No capture, but designs still move on the ambient source. This is an
       // informational notice, never a hard blocker: the canvas keeps drawing.
@@ -2531,6 +2691,12 @@
         postControl({ enabled: next });
       });
     }
+    if (dom.shareAudio) {
+      dom.shareAudio.addEventListener('click', () => {
+        if (state.browserCapture) stopBrowserCapture();
+        else startBrowserCapture();
+      });
+    }
   }
 
   // A lost context is the one graphics failure that can recover on its own.
@@ -2580,6 +2746,7 @@
     dom.behavior = document.getElementById('aura-behavior');
     dom.motion = document.getElementById('aura-motion');
     dom.toggle = document.getElementById('aura-toggle');
+    dom.shareAudio = document.getElementById('aura-share-audio');
     setupContextRecovery();
     if (dom.motion) dom.motion.value = state.motion;
     if (dom.slider) dom.slider.disabled = state.motion === 'designs';
@@ -2614,11 +2781,40 @@
       return;
     }
 
-    const health = await getJson('/healthz');
-    if (health.status === 401) {
+    let health = null;
+    // A 401 here is often the dashboard session expiring mid-re-auth (the
+    // SPA refreshes it within a second), not a bad Aura token. Retry with
+    // backoff before treating it as a token problem.
+    for (const delay of [0, 400, 900, 1600]) {
+      if (delay) await new Promise((r) => setTimeout(r, delay));
+      health = await getJson('/healthz');
+      if (health && health.status !== 401) break;
+    }
+    if (!health || health.status === 401) {
       block('token', 'Aura refused this token (401) — reopen it from the plugin.');
       socket.state = 'refused';
-    } else if (health.ok && health.json) {
+      // The session usually recovers when the SPA refreshes it; keep
+      // re-probing instead of leaving the blocker pinned until reload.
+      const probe = setInterval(async () => {
+        const again = await getJson('/healthz');
+        if (again && again.status !== 401) {
+          clearInterval(probe);
+          unblock('token');
+          socket.state = 'idle';
+          await finishBoot(again);
+          renderStatus();
+          state.ready = true;
+        }
+      }, 2000);
+      return;
+    }
+    await finishBoot(health);
+    renderStatus();
+    state.ready = true;
+  }
+
+  async function finishBoot(health) {
+    if (health && health.ok && health.json) {
       state.capture = String(health.json.capture || 'unknown');
       if (state.capture === 'none' && state.motion === 'music') {
         block('capture', CAPTURE_NONE_BLOCKED);
@@ -2638,15 +2834,13 @@
       }
     }
 
-    if (!blockers.has('token')) {
-      const audioOk = await initAudio();
-      if (audioOk && !hardBlocker()) initViz();
-      else if (audioOk && hardBlocker() === 'capture') { /* viz waits for capture */ }
-      connect();
-    }
-
-    renderStatus();
-    state.ready = true;
+    // Audio init needs no token; only the socket does. Gating it on the
+    // token blocker left audio.ctx null forever after a 401, which made
+    // every share-audio click report "not ready".
+    const audioOk = await initAudio();
+    if (audioOk && !hardBlocker()) initViz();
+    else if (audioOk && hardBlocker() === 'capture') { /* viz waits for capture */ }
+    if (!blockers.has('token')) connect();
   }
 
   // ---------------------------------------------------------------------------
