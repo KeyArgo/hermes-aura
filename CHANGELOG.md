@@ -16,6 +16,14 @@
   on the TV and `adb` is installed on the host; the Fire TV is held awake during the cast and its
   sleep setting restored on Stop. When the TV's ADB port is closed, Cast reports that the Fire TV did
   not answer on ADB instead of claiming no Silk browser was found. Contract: CONTRACT.md §13.
+- **Adaptive quality on weak GPUs (Fire TV)**: the quality ladder now also measures the spacing
+  between delivered frames, so a preset whose GPU work stalls presentation is caught even when
+  `render()` returns instantly. Hardware GPUs keep the 30 fps budget at every rung and only lower
+  the drawing resolution; a preset still far over budget during automatic rotation is swapped for
+  another instead of blurring the picture, and automatic picks skip presets that already failed on
+  this device. Startup jank is ignored for 5 s and every quality step or preset change drops the
+  old samples, so one slow opening preset no longer cascades to the floor and shows the
+  "Rendering is slow" notice on a screen that renders other presets at a steady 30 fps.
 
 ## 1.0.3 — 2026-11-25
 

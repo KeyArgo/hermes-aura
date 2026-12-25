@@ -502,17 +502,23 @@ await record('f. tab switches while Aura is off never open the dense probe windo
   assert.ok(page.stats.probes - probesBefore >= 2, 'enabling did not open the warm window')
 })
 
-await record('g. an automatic quality step keeps the GPU samples', async () => {
+await record('g. an automatic quality step drops the stale samples instead of cascading', async () => {
   const page = await makePage({ motion: 'designs' })
-  page.advance(11000)
+  page.advance(11000) // past the startup grace and the dense probe window
+  // A pinned preset is degraded, not swapped: auto rotation would trade a
+  // hopeless preset for another one instead.
+  page.aura._state.autoPreset = false
   page.aura._syncTimes.length = 0
   page.aura._syncTimes.push(30, 31, 32)
   page.aura._frameTimes.length = 0
   for (let j = 0; j < 120; j += 1) page.aura._frameTimes.push(300)
   const before = page.aura._quality ? page.aura._quality.degradeLevel : null
   page.aura.evaluateDegrade()
-  if (before !== null) assert.ok(page.aura._quality.degradeLevel > before, 'the ladder did not step down on slow frames')
-  assert.ok(page.aura._syncTimes.length >= 3, 'an automatic step dropped the GPU samples the ladder needs')
+  if (before !== null) {
+    assert.ok(page.aura._quality.degradeLevel > before, 'the ladder did not step down on slow frames')
+    assert.equal(page.aura._frameTimes.length, 0,
+      'slow samples taken at the heavier step survived the step and can cascade it')
+  }
 })
 
 await record('h. a reduced-motion change re-measures: the dense probe window opens', async () => {

@@ -173,6 +173,7 @@
     fpsCap: 30,
     degradeLevel: 0,
     goodStreak: 0,
+    floorSlowStreak: 0,
     perfLimited: false,
     degradedToFallback: false
   };
@@ -180,6 +181,13 @@
   const blockers = new Map(); // reason -> one-line message
   const frameTimes = [];
   const syncTimes = []; // render()+1px readPixels samples: real GPU-inclusive frame cost
+  // Spacing between delivered frames (rAF timestamp of one render to the next).
+  // render() returning quickly only proves the CPU side queued fast; a preset
+  // whose GPU work stalls presentation shows up here, not in frameTimes.
+  const frameGaps = [];
+  // Presets that could not hold the frame budget on this device at the lowest
+  // resolution. Automatic rotation keeps them out of its pool.
+  const slowPresets = new Set();
   const syncProbe = new Uint8Array(4);
   // The sync probe blocks until the GPU has actually drawn the frame, so it is
   // only worth paying while evaluateDegrade() still needs samples: a warm
@@ -188,7 +196,12 @@
   // never re-open it — a stall every few frames all evening was idle cost.
   const PROBE_WARM_MS = 10000;
   const PROBE_SPARSE_FRAMES = 120;
+  // Startup (shader compile, preset and pack parsing) is slow on every GPU and
+  // says nothing about steady-state cost; measurements are ignored and dropped
+  // for this long after the loop (re)starts.
+  const LOOP_SETTLE_MS = 5000;
   let probeWarmUntil = 0;
+  let perfGraceUntil = 0;
 
   const dom = {};
   const audio = {
@@ -944,7 +957,11 @@
   function availableAllowedPresets() {
     const map = presetMap();
     if (!map) return [];
-    return allowedPresets().filter((p) => map[p.name]);
+    const all = allowedPresets().filter((p) => map[p.name]);
+    // Automatic picks skip presets this device already proved it cannot render
+    // smoothly, as long as anything else is available.
+    const fresh = all.filter((p) => !slowPresets.has(p.name));
+    return fresh.length ? fresh : all;
   }
 
   function pickPresetForFamily(family) {
@@ -995,6 +1012,10 @@
       state.presetName = name;
       state.presetFamily = meta ? meta.family : null;
       state.presetStrobe = meta ? meta.strobe : false;
+      // A different preset has a different GPU cost: the previous one's samples
+      // must not decide whether this one gets degraded.
+      resetPerfSamples();
+      quality.floorSlowStreak = 0;
       // anchor=false: a mood-driven choice, not the user's/server's selection —
       // the idle restore blends back to state.presetAnchor.
       if (anchor !== false) state.presetAnchor = name;
@@ -1407,14 +1428,33 @@
     return s[Math.floor(s.length / 2)];
   }
 
+  function medianGapTime() {
+    if (frameGaps.length < 5) return 0;
+    const s = frameGaps.slice().sort((a, b) => a - b);
+    return s[Math.floor(s.length / 2)];
+  }
+
+  // Samples taken at another scale, frame budget or preset describe a different
+  // renderer. Keeping them makes the ladder judge the new step by the old cost,
+  // so one slow preset or a startup stall cascades all the way to the floor.
+  function resetPerfSamples() {
+    frameTimes.length = 0;
+    syncTimes.length = 0;
+    frameGaps.length = 0;
+  }
+
   function degradeLadder() {
     // Deeper software steps: SwiftShader can be several times slower than a GPU,
     // so shrinking the drawing buffer is the only lever that actually buys frames.
+    // Hardware GPUs keep the 30 fps budget at every rung: dropping resolution is
+    // smoother than dropping frame rate (a choppy 10 fps backdrop reads as broken
+    // on a TV). A preset that still cannot hold 30 fps at the floor is rotated
+    // off instead of stepping the frame rate further down.
     return quality.software
       ? [{ scale: 0.45, fps: 24 }, { scale: 0.34, fps: 20 }, { scale: 0.26, fps: 16 },
          { scale: 0.18, fps: 12 }, { scale: 0.12, fps: 8 }]
-      : [{ scale: 1, fps: 30 }, { scale: 0.75, fps: 24 }, { scale: 0.55, fps: 18 },
-         { scale: 0.4, fps: 14 }, { scale: 0.3, fps: 10 }];
+      : [{ scale: 1, fps: 30 }, { scale: 0.75, fps: 30 }, { scale: 0.55, fps: 30 },
+         { scale: 0.4, fps: 30 }, { scale: 0.3, fps: 30 }];
   }
 
   function applyQualityStep(level, userRequested) {
@@ -1423,24 +1463,54 @@
     quality.renderScale = ladder[quality.degradeLevel].scale;
     quality.fpsCap = ladder[quality.degradeLevel].fps;
     if (state.reducedMotion) quality.fpsCap = Math.min(quality.fpsCap, 30);
+    quality.floorSlowStreak = 0;
+    resetPerfSamples();
     // Only a quality change the user asked for re-opens the dense probe
     // window (which also drops the old samples). The automatic ladder steps
-    // quietly and keeps its GPU samples: with sparse probes, clearing them
-    // would leave the ladder judging on CPU time alone for hundreds of frames,
-    // and a sample from the heavier step only makes it slower to step back up.
+    // quietly; the gap samples it relies on fill back up within one evaluation.
     if (userRequested === true) openProbeWarmWindow();
   }
 
+  // Swap to another preset when the current one is hopeless on this GPU and
+  // rotation is on. Returns true when a new preset was loaded.
+  function rotateAwayFromSlowPreset() {
+    if (!state.autoPreset || !viz) return false;
+    const current = state.presetName;
+    if (typeof current !== 'string' || !current) return false;
+    slowPresets.add(current);
+    if (slowPresets.size > 32) slowPresets.delete(slowPresets.values().next().value);
+    const pool = availableAllowedPresets().filter((p) => p.name !== current);
+    let attempts = pool.length;
+    while (attempts-- > 0) {
+      const name = presetBag.draw(pool, current);
+      if (!name) break;
+      if (!loadPresetByName(name, 300, false)) continue;
+      resetPerfSamples();
+      return true;
+    }
+    return false;
+  }
+
   function evaluateDegrade() {
+    // Startup jank (shader compile, preset/pack parsing) is not steady-state
+    // cost: ignore it and keep the rings clear so it never informs a step.
+    if (now() < perfGraceUntil) {
+      resetPerfSamples();
+      return;
+    }
     // gl.finish() gives the real GPU-inclusive cost; render() alone returns before
-    // SwiftShader has drawn, which would hide a missed budget.
-    const p50 = Math.max(medianFrameTime(), medianSyncTime());
+    // SwiftShader has drawn, which would hide a missed budget. frameGaps catches
+    // the case where render() queues quickly but the GPU then stalls the next
+    // presentation (measured on Fire TV: 27 ms render, 230 ms between frames).
+    const p50 = Math.max(medianFrameTime(), medianSyncTime(), medianGapTime());
     if (!p50) return;
     const budget = 1000 / quality.fpsCap;
-    if (p50 <= budget * 1.6) {
+    const overBudget = p50 > budget * 1.6;
+    if (!overBudget) {
       // Sustained headroom: step back up toward the original quality. Without
       // this a transient stall would leave the backdrop permanently tiny.
       quality.goodStreak += 1;
+      quality.floorSlowStreak = 0;
       if (quality.goodStreak >= 6 && quality.degradeLevel > 0) {
         quality.goodStreak = 0;
         quality.perfLimited = false;
@@ -1452,16 +1522,22 @@
       return;
     }
     quality.goodStreak = 0;
+    // A preset more than 4x over budget (under a quarter of the frame rate) is
+    // hopeless here: lowering resolution would blur the picture for many steps
+    // before it recovered. In automatic rotation, swap the preset instead.
+    if (p50 > budget * 4 && rotateAwayFromSlowPreset()) return;
     const ladder = degradeLadder();
     const next = Math.min(quality.degradeLevel + 1, ladder.length - 1);
     if (next === quality.degradeLevel) {
       // At the floor and still missing frames. Do NOT stop drawing: REVamp's
       // frame budget only skips frames, and a 4 fps backdrop still reacts to
       // music while a hidden canvas is indistinguishable from a frozen one.
+      quality.floorSlowStreak += 1;
+      if (quality.floorSlowStreak >= 2 && rotateAwayFromSlowPreset()) return;
       if (p50 > 260 && !quality.perfLimited) {
         quality.perfLimited = true;
         quality.degradedToFallback = true;
-        block('perf', 'Rendering is slow on this GPU — keeping a reduced frame rate.');
+        block('perf', 'Rendering is slow on this GPU — keeping a lighter version.');
       }
       return;
     }
@@ -1516,6 +1592,14 @@
       return;
     }
     renderErrorStreak = 0;
+    // Spacing from the previous delivered frame: a fast render() with a late
+    // next tick means the GPU stalled presentation (the fire-and-forget render
+    // queue hides that from frameTimes). Long gaps are pauses, not stalls.
+    const gap = lastRenderAt > 0 ? ts - lastRenderAt : 0;
+    if (gap > 0 && gap < 5000) {
+      frameGaps.push(gap);
+      if (frameGaps.length > 120) frameGaps.shift();
+    }
     lastRenderAt = ts;
     state.frames += 1;
     if (probeRecorder) {
@@ -1568,6 +1652,8 @@
     // decide anything. This and a user-requested quality change are the only
     // paths.
     openProbeWarmWindow();
+    perfGraceUntil = now() + LOOP_SETTLE_MS;
+    resetPerfSamples();
     rafId = requestAnimationFrame(loop);
   }
 
@@ -2175,12 +2261,20 @@
         // activity rides along as `agent_mood`, so the agent gate still wakes.
         applyMood(ev.mood, num(ev.intensity, 0.6), num(ev.ttl_ms, 0), ev.agent_mood);
         break;
-      case 'preset':
+      case 'preset': {
         // auto_preset=false: rotation stops cleanly. A manual preset still
         // arrives through the config event and is applied there.
         if (!state.autoPreset) break;
-        loadPresetByName(ev.name, num(ev.blend_ms, num(activeProfile().blend_ms, 1200)));
+        let name = ev.name;
+        // A preset this device already could not hold the budget on is skipped
+        // for another automatic pick rather than stuttering through it again.
+        if (slowPresets.has(name)) {
+          const pool = availableAllowedPresets().filter((p) => p.name !== name);
+          name = pool.length ? presetBag.draw(pool, state.presetName) : null;
+        }
+        if (name) loadPresetByName(name, num(ev.blend_ms, num(activeProfile().blend_ms, 1200)));
         break;
+      }
       case 'config':
         applyConfig(ev);
         break;
@@ -2827,7 +2921,8 @@
           degradedToFallback: quality.degradedToFallback,
           perfLimited: quality.perfLimited,
           frameMs: Math.round(medianFrameTime()),
-          syncMs: Math.round(medianSyncTime())
+          syncMs: Math.round(medianSyncTime()),
+          gapMs: Math.round(medianGapTime())
         },
         audio: {
           state: audio.ctx ? audio.ctx.state : null,
@@ -2886,6 +2981,8 @@
     _quality: quality,
     _frameTimes: frameTimes,
     _syncTimes: syncTimes,
+    _frameGaps: frameGaps,
+    _slowPresets: slowPresets,
     _blockers: blockers,
     hardBlocker,
     degradeLadder,
