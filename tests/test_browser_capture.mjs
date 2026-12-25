@@ -78,6 +78,13 @@ check('boot retries a 401 health check before blocking on token', () => {
   assert.match(PAGE, /if \(health && health\.status !== 401\) break/)
 })
 
+check('connect mints a plugin socket ticket for browser dials', () => {
+  // Without the hermes-plugin-ticket subprotocol the Webapp WS gate
+  // closes browser dials with 4401 and the visual never gets frames.
+  assert.match(PAGE, /socket-ticket\?socket=plugin&plugin=aura/)
+  assert.match(PAGE, /'hermes-plugin-ticket\.' \+ ticket/)
+})
+
 check('client sends no Authorization header through /view', () => {
   // The dashboard gate 401s any invalid Bearer before the proxy runs; the
   // proxy injects the Aura token server-side.

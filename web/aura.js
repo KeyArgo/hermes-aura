@@ -2276,7 +2276,25 @@
     feedPcm(frame);
   }
 
-  function connect() {
+  async function mintPluginTicket() {
+    // Browser dials on the Webapp surface are refused (4401) without a
+    // one-use plugin socket ticket. Cookie-authenticated; no Bearer (see
+    // getJson). Falls back to a plain dial on loopback/desktop surfaces.
+    try {
+      // Built from parts: the /view rewriter would otherwise prefix this
+      // dashboard-root path with the plugin proxy.
+      const res = await fetchWithTimeout(
+        '/api' + '/webapp/socket-ticket?socket=plugin&plugin=aura',
+        { method: 'POST', headers: { Accept: 'application/json' } });
+      if (!res.ok) return null;
+      const body = await res.json();
+      return typeof body.ticket === 'string' && body.ticket ? body.ticket : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function connect() {
     if (blockers.has('token')) {
       socket.state = 'refused';
       renderStatus();
@@ -2291,9 +2309,14 @@
     }
     socket.state = socket.attempt === 0 ? 'connecting' : 'reconnecting';
     renderStatus();
+    const ticket = await mintPluginTicket();
+    // A reconnect scheduled while the mint was in flight must not double-dial.
+    if (socket.ws && (socket.ws.readyState === WebSocket.CONNECTING || socket.ws.readyState === WebSocket.OPEN)) return;
     let ws;
     try {
-      ws = new WebSocket(wsUrl());
+      ws = ticket
+        ? new WebSocket(wsUrl(), ['hermes-plugin-v1', 'hermes-plugin-ticket.' + ticket])
+        : new WebSocket(wsUrl());
     } catch (e) {
       recordError(e);
       scheduleReconnect();
