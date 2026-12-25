@@ -2764,7 +2764,28 @@
     if (!health || health.status === 401) {
       block('token', 'Aura refused this token (401) — reopen it from the plugin.');
       socket.state = 'refused';
-    } else if (health.ok && health.json) {
+      // The session usually recovers when the SPA refreshes it; keep
+      // re-probing instead of leaving the blocker pinned until reload.
+      const probe = setInterval(async () => {
+        const again = await getJson('/healthz');
+        if (again && again.status !== 401) {
+          clearInterval(probe);
+          unblock('token');
+          socket.state = 'idle';
+          await finishBoot(again);
+          renderStatus();
+          state.ready = true;
+        }
+      }, 2000);
+      return;
+    }
+    await finishBoot(health);
+    renderStatus();
+    state.ready = true;
+  }
+
+  async function finishBoot(health) {
+    if (health && health.ok && health.json) {
       state.capture = String(health.json.capture || 'unknown');
       if (state.capture === 'none' && state.motion === 'music') {
         block('capture', CAPTURE_NONE_BLOCKED);
@@ -2791,9 +2812,6 @@
     if (audioOk && !hardBlocker()) initViz();
     else if (audioOk && hardBlocker() === 'capture') { /* viz waits for capture */ }
     if (!blockers.has('token')) connect();
-
-    renderStatus();
-    state.ready = true;
   }
 
   // ---------------------------------------------------------------------------

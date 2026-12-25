@@ -78,6 +78,14 @@ check('boot retries a 401 health check before blocking on token', () => {
   assert.match(PAGE, /if \(health && health\.status !== 401\) break/)
 })
 
+check('boot keeps re-probing /healthz after a persistent 401', () => {
+  // The dashboard session recovers when the SPA refreshes it; boot must
+  // self-heal instead of pinning the token blocker until a manual reload.
+  assert.match(PAGE, /setInterval\(async \(\) => \{\s+const again = await getJson\('\/healthz'\)/)
+  assert.match(PAGE, /unblock\('token'\);/)
+  assert.match(PAGE, /await finishBoot\(again\);/)
+})
+
 check('boot inits audio even when the token blocker is set', () => {
   assert.match(PAGE, /Audio init needs no token; only the socket does/)
 })
