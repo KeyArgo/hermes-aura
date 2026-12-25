@@ -277,8 +277,11 @@
   }
 
   async function getJson(path, opts) {
+    // No Authorization header: every path is rewritten to /view, where the
+    // proxy injects the Aura token server-side. A client Bearer here is
+    // treated by the dashboard auth gate as an (invalid) session token and
+    // 401s before the proxy ever sees the request.
     const headers = Object.assign({ Accept: 'application/json' }, (opts && opts.headers) || {});
-    if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
     try {
       const res = await fetchWithTimeout(path, Object.assign({}, opts, { headers }));
       let body = null;
@@ -290,8 +293,8 @@
   }
 
   async function postControl(payload) {
+    // No Authorization header — see getJson: the /view proxy injects it.
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-    if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
     try {
       const res = await fetchWithTimeout('/api/control', {
         method: 'POST',

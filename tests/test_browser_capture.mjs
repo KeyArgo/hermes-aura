@@ -78,6 +78,12 @@ check('boot retries a 401 health check before blocking on token', () => {
   assert.match(PAGE, /if \(health && health\.status !== 401\) break/)
 })
 
+check('client sends no Authorization header through /view', () => {
+  // The dashboard gate 401s any invalid Bearer before the proxy runs; the
+  // proxy injects the Aura token server-side.
+  assert.doesNotMatch(PAGE, /headers\.Authorization = 'Bearer ' \+ TOKEN/)
+})
+
 check('boot keeps re-probing /healthz after a persistent 401', () => {
   // The dashboard session recovers when the SPA refreshes it; boot must
   // self-heal instead of pinning the token blocker until a manual reload.
