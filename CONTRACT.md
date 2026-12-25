@@ -304,3 +304,95 @@ No recorder is opened unless the visual actually needs audio:
   it at once instead of waiting out `CAPTURE_RETRY_S` (10 s).
 - A replaced recorder is always closed (`_swap_capture()`), so neither the gate nor the silent
   retry path can leak a device handle.
+
+## 13. Cast (additive, 2026-12-23)
+
+Aura renders in a browser from the PCM stream, so a screen that can run a browser with WebGL 2
+can be a second Aura screen with no video encoding. Cast is opt-in at runtime and never
+persisted: it dies with the server.
+
+### 13.1 Receiver (LAN listener)
+
+- Off by default. `POST /api/cast` `{"enabled": bool}` on the loopback server starts/stops a
+  second HTTP listener bound `0.0.0.0:0` (ephemeral). Disabling, `stop_server()` and a server
+  restart all close it; a restart also rotates the code. Port and code are never logged.
+- Cast code: 8 characters from a 32-symbol unambiguous alphabet (A-Z without I/O, digits 2-9),
+  40 bits, compared case-insensitively in constant time. It is a separate credential from the
+  loopback token; neither opens the other listener.
+- Receiver page: `GET /c/<code>`. The page reads the code from its own path as its token. Static
+  assets are tokenless exactly as on loopback.
+- LAN listener surface: `GET /c/<code>`, the static whitelist minus `player.html`, `GET
+  /api/stream?token=<code>`, and `GET /healthz|/api/state|/api/config|/api/presets` with
+  `Authorization: Bearer <code>`. On this listener `/healthz` carries only `{ok, capture, rate}`
+  (no pid/version) and `/api/state` drops `audio_requests`/`audio_request` (they hold URLs and
+  labels the visualiser never reads). Everything else is 404 and every `POST` is 403 `read_only`
+  — a TV is a viewer, never a remote. The access log masks `/c/<code>` before redaction, and the
+  port and code never appear in logs.
+- Host guard: `Host` must be `<name>:<port>` where name is a local IPv4 address, `localhost`,
+  or one of the machine's own hostnames; anything else is 403 `bad_host` (DNS-rebinding guard
+  adapted to a non-loopback bind).
+- Page behaviour (`/c/<code>`): chromeless full-bleed canvas, no scrim, painted at full strength
+  (the opacity setting exists to keep chat readable); controls are unbound and `postControl` is
+  a no-op. Without WebGL 2 the message is "This screen can't run Aura — WebGL 2 is required.";
+  library-load and GPU-start failures get their own TV wording. The preset catalog is fetched
+  absolutely (`/presets.json`) — a relative fetch resolves under `/c/` and 401s. A plain-http
+  LAN page is not a secure context, so `AudioContext.audioWorklet` is undefined there:
+  `initAudio` falls back to a silent GainNode when the worklet is unavailable (PCM drives
+  Butterchurn from the ring buffer; the worklet only carries the muted on-host pass-through),
+  and `feedPcm` skips the worklet port. The cast page mirrors the same config/mood/preset
+  events and counts as a WS client for the capture gate.
+
+### 13.2 Sender (optional)
+
+- `aura_core/cast.py` imports `pychromecast` lazily. Without it the receiver URL still works in
+  a TV browser; `sender.available` is false with a reason and the UI says so.
+- Loopback API (main token only):
+  - `GET /api/cast` → `{ok, enabled, port, code, url, urls, sender, devices, scanned_at,
+    devices_error}`. `urls` has one entry per local IPv4 address, primary route first.
+  - `POST /api/cast` `{enabled}` → start/stop the receiver (400 `bad_enabled`, 503 `bind_failed`).
+  - `POST /api/cast/scan` → mDNS discovery through pychromecast's `CastBrowser` for the
+    requested window (3 s; no connection is created; falls back to `get_chromecasts` +
+    disconnect when those classes are absent); display devices only
+    (`cast_type == "cast"`), cached for `/api/cast`.
+  - `POST /api/cast/send` `{device: <uuid>, action: "start"|"stop"}` → launches DashCast with
+    the receiver URL (`force=True`), quitting an already-running DashCast first so a new URL
+    actually loads (pychromecast's `launch()` skips its callback when the app is active).
+    DashCast sends no reply to `load_url`, so success means the receiver reported the app active
+    within 4 s; otherwise `send_failed`. Every pychromecast client opened for the request is
+    disconnected before it returns. `start` requires the receiver on (409 `cast_off`).
+- DashCast opens the page on any Cast display. Measured on this LAN: a Chromecast reporting model
+  `Chromecast` (Chrome 90 / Vivante GC1000) has WebGL 1 only and shows the page's message instead
+  of Aura; a Lenovo Smart Display 10 (Android 8.1 / Chrome 90 / Adreno 506) has WebGL 2 and
+  rendered Butterchurn with Aura-shaped audio levels at ~25 fps at 960×540 (non-black pixels,
+  no GL errors).
+
+### 13.3 Fire TV (SSDP discovery + ADB sender)
+
+- Discovery also sends one SSDP M-SEARCH for `urn:dial-multiscreen-org:service:dial:1` in parallel
+  with the Cast browser window (≤ 2 s). A responder whose description is a DIAL `tvdevice` (or names
+  Amazon / Fire TV) is listed as `{id: "firetv:<ipv4>", name, model, manufacturer, host, type:
+  "firetv", uuid}`. Only a Location on the responder's own IPv4 is fetched (scheme `http`, host
+  equal to the responder), and the response is capped at 64 KiB. Fire TVs are found even without
+  pychromecast; Cast scan still returns Cast devices when only ADB is missing.
+- `POST /api/cast/send` with a `firetv:<ipv4>` device runs the optional `adb` binary
+  (`AURA_ADB`, PATH, common locations) with an argument list, never a shell: `connect <ip>:5555`,
+  `-s <serial> get-state` (`unauthorized` → `adb_unauthorized`; not `device` → `adb_offline`),
+  `pm list packages` to pick Silk (`com.amazon.firebrowsernw`, else `com.amazon.cloud9`; none →
+  `no_browser`), then `am start -a android.intent.action.VIEW -d <receiver url> <package>`.
+  `stop` sends `input keyevent KEYCODE_HOME`. Missing adb → `adb_unavailable`. The host is
+  validated as IPv4 and the URL always comes from the receiver state.
+- `sender` gains `adb: bool` alongside `available`/`reason`; `available` still means the Cast
+  (pychromecast) sender, and the settings UI enables Scan when either is available. Measured on
+  this LAN: an Insignia Fire TV (AFTHY7ABBA) is found over SSDP and opens the page in Silk
+  (`com.amazon.cloud9`) through ADB in ~0.4 s; Silk keeps its own toolbar (the page's
+  `requestFullscreen` attempt is ignored by that build).
+
+### 13.4 Desktop UI and tests
+
+`AuraSettings` gains a "Cast to a screen" section (receiver switch, URL with a copy button,
+Scan, and one Cast/Stop pair per device). It fetches `/api/plugins/aura/cast` when rendered,
+never on the 4 Hz poll. `tests/test_cast.py` covers the listener, auth, host guard, read-only
+surface, code rotation, logging redaction and the sender (with a fake pychromecast);
+`tests/test_web_cast_mode.mjs` covers the page mode; `tests/test_desktop_plugin.mjs` covers the
+section's render.
+

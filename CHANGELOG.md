@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Cast to a TV**: a new **Cast to a screen** section in Aura's settings serves the visualiser to a
+  screen on your Wi-Fi. The opt-in receiver is a second, local-network-only, read-only listener
+  (`/c/<code>`) that closes when switched off or when Hermes restarts; the page has no chrome and
+  paints at full brightness. Fire TV (Silk) and any TV browser open the URL; Chromecast and Cast
+  displays are found with **Scan** and opened through DashCast. The cast code (8 characters) is
+  separate from the local token, never logged, and never allows writes. Devices without WebGL 2
+  (original Chromecast dongles) show a clear message instead of drawing. A plain-http TV page has
+  no AudioWorklet (secure context only), so the audio graph falls back to a silent gain node and
+  the preset catalog loads from its absolute path. `pychromecast` is declared as a plugin
+  dependency; the receiver URL still works if it is absent. Fire TVs (which are not Cast devices)
+  are discovered over SSDP/DIAL and open the page in Silk through `adb` when ADB debugging is enabled
+  on the TV and `adb` is installed on the host; the Fire TV is held awake during the cast and its
+  sleep setting restored on Stop. When the TV's ADB port is closed, Cast reports that the Fire TV did
+  not answer on ADB instead of claiming no Silk browser was found. Contract: CONTRACT.md §13.
+- **Adaptive quality on weak GPUs (Fire TV)**: the quality ladder now also measures the spacing
+  between delivered frames, so a preset whose GPU work stalls presentation is caught even when
+  `render()` returns instantly. Hardware GPUs keep the 30 fps budget at every rung and only lower
+  the drawing resolution; a preset more than 2× over budget at full resolution (4× further down the
+  ladder) is swapped for another during automatic rotation (at most two swaps per quality level)
+  instead of blurring the picture, and automatic picks skip presets that already failed on this
+  device. Startup jank and preset crossfades are ignored (the grace ends with the blend, and the
+  samples collected during it are dropped once) and every quality step or preset change drops the
+  old samples, so one slow opening preset no longer cascades to the floor and shows the
+  "Rendering is slow" notice on a screen that renders other presets at a steady 30 fps.
+
 ## 1.0.3 — 2026-11-25
 
 The update listed in the plugin catalog after 1.0.0. Same code as 1.0.2 (tagged, never listed); it

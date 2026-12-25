@@ -38,3 +38,10 @@ plugin is not called MilkDrop.
 Preset names in `web/presets.json` are the original butterchurn-presets keys (e.g.
 `Flexi - mindblob [shiny mix]`, `Zylot - True Visionary (Final Mix)`), so each preset keeps its
 author's credit in its name. Aura selects among them; it does not rename or re-author them.
+
+## Cast sender (declared Python dependency)
+
+- `pychromecast` 14.x — MIT License (https://github.com/home-assistant-libs/pychromecast).
+  Used for Cast discovery and DashCast control. Imported lazily; the receiver page works without it.
+- Transitive dependencies installed by pip, not vendored by Aura: `zeroconf` (LGPL-2.1-or-later),
+  `protobuf` (BSD-3-Clause), `casttube` (MIT).

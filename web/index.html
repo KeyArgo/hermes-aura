@@ -282,6 +282,27 @@
     display: none !important;
   }
 
+  /* Cast receiver (/c/<code>, CONTRACT §13): a TV surface. No chrome and no
+     scrim — the canvas fills the screen — but the status message stays: a
+     screen without WebGL 2 (an old Chromecast) must say so instead of showing
+     a black rectangle with no explanation. */
+  html.aura-cast,
+  html.aura-cast body,
+  html.aura-cast #aura-root {
+    background: #000 !important;
+  }
+  html.aura-cast #aura-bar,
+  html.aura-cast #aura-controls,
+  html.aura-cast #aura-scrim,
+  html.aura-cast #aura-tint,
+  html.aura-cast #aura-glow {
+    display: none !important;
+  }
+  html.aura-cast #aura-message {
+    bottom: 36px;
+    font-size: 15px;
+  }
+
   /* Reduced motion: the JS already drops the pulse and strobe presets; also stop
      the decorative transitions so nothing flashes on state changes. */
   @media (prefers-reduced-motion: reduce) {
@@ -335,11 +356,16 @@
   </div>
 </div>
 
-<script src="vendor/butterchurn.min.js"></script>
-<script src="vendor/butterchurnPresets.min.js"></script>
+<script src="/vendor/butterchurn.min.js"></script>
+<script src="/vendor/butterchurnPresets.min.js"></script>
 <script>
 (function () {
   'use strict'
+  // Cast receiver page: served at /c/<code>. Mark it before the page scripts
+  // load so the hidden chrome never flashes on the TV.
+  if (/^\/c\/[A-Za-z0-9_-]+\/?$/.test(window.location.pathname)) {
+    document.documentElement.classList.add('aura-cast')
+  }
   // Desktop window (?ticket=): trade the one-time ticket for the token before
   // the page scripts load, and scrub the ticket from the address bar — the
   // token itself never rides in a URL (the same handshake player.html uses).
@@ -347,7 +373,7 @@
   var params = new URLSearchParams(window.location.search)
   var ticket = params.get('ticket') || ''
   function load() {
-    var sources = ['aura.js', 'audio.js']
+    var sources = ['/aura.js', '/audio.js']
     for (var i = 0; i < sources.length; i++) {
       var script = document.createElement('script')
       script.src = sources[i]

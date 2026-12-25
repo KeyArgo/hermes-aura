@@ -143,6 +143,49 @@ record('a throwing frame never becomes a permanent graphics failure', () => {
   assert.ok(aura._state.errors.length <= 4, 'error recording stays bounded')
 })
 
+record('hardware ladder keeps the 30 fps budget and only lowers resolution', () => {
+  const aura = freshAura()
+  aura._quality.software = false
+  const ladder = aura.degradeLadder()
+  assert.ok(ladder.length >= 4, 'a weak GPU needs several resolution rungs')
+  for (const step of ladder) {
+    assert.equal(step.fps, 30, 'a hardware rung must not drop the frame rate')
+  }
+  for (let i = 1; i < ladder.length; i += 1) {
+    assert.ok(ladder[i].scale < ladder[i - 1].scale, 'scales must shrink down the ladder')
+  }
+  assert.ok(ladder[ladder.length - 1].scale <= 0.3, 'the floor must be small enough to matter')
+})
+
+record('late delivered frames degrade resolution even when render() is fast', () => {
+  const aura = freshAura()
+  aura._quality.degradeLevel = 0
+  aura._quality.renderScale = 1
+  aura._quality.fpsCap = 30
+  seed(aura, 8, 8) // render() and the probe both report a cheap frame
+  aura._frameGaps.length = 0
+  for (let i = 0; i < 20; i += 1) aura._frameGaps.push(120)
+  aura.evaluateDegrade()
+  assert.equal(aura._quality.degradeLevel, 1, '120 ms between frames is 3.6x the 33 ms budget')
+  assert.equal(aura._quality.renderScale, 0.75)
+  assert.equal(aura._quality.fpsCap, 30)
+})
+
+record('a step drops the old samples so one slow preset cannot cascade the ladder', () => {
+  const aura = freshAura()
+  aura._quality.degradeLevel = 0
+  seed(aura, 200, 200)
+  aura._frameGaps.length = 0
+  for (let i = 0; i < 20; i += 1) aura._frameGaps.push(200)
+  aura.evaluateDegrade()
+  assert.equal(aura._quality.degradeLevel, 1)
+  assert.equal(aura._frameTimes.length, 0, 'frame samples from the heavier step survive')
+  assert.equal(aura._syncTimes.length, 0, 'sync samples from the heavier step survive')
+  assert.equal(aura._frameGaps.length, 0, 'gap samples from the heavier step survive')
+  aura.evaluateDegrade()
+  assert.equal(aura._quality.degradeLevel, 1, 'with no fresh samples the ladder must hold still')
+})
+
 console.log(results.join('\n'))
 if (failed) {
   console.error(`\n${failed} failed`)

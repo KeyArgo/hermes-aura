@@ -362,6 +362,46 @@ async def window_manage(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=code)
 
 
+# -- casting (CONTRACT §13) ---------------------------------------------------
+# Receiver toggle, Cast-device scan and send. The scan and send calls talk to
+# the LAN (mDNS discovery + a Cast handshake), so they run off the event loop;
+# a send waits for the receiver to launch, hence the longer timeout.
+
+@router.get("/cast")
+def cast_status() -> dict:
+    return _forward_json("/api/cast", timeout=5.0)[1]
+
+
+@router.post("/cast")
+async def cast_toggle(request: Request) -> JSONResponse:
+    try:
+        body: Any = await request.json()
+    except Exception:  # noqa: BLE001 - empty or malformed body
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "body_must_be_object"}, status_code=400)
+    code, payload = await _off_loop(_forward_json, "/api/cast", body, 10.0)
+    return JSONResponse(payload, status_code=code)
+
+
+@router.post("/cast/scan")
+async def cast_scan() -> JSONResponse:
+    code, payload = await _off_loop(_forward_json, "/api/cast/scan", {}, 20.0)
+    return JSONResponse(payload, status_code=code)
+
+
+@router.post("/cast/send")
+async def cast_send(request: Request) -> JSONResponse:
+    try:
+        body: Any = await request.json()
+    except Exception:  # noqa: BLE001 - empty or malformed body
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "body_must_be_object"}, status_code=400)
+    code, payload = await _off_loop(_forward_json, "/api/cast/send", body, 45.0)
+    return JSONResponse(payload, status_code=code)
+
+
 def _version_dict() -> dict:
     """Which exact build is running: version, commit, dates, dirty, channel.
 

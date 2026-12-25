@@ -29,7 +29,22 @@
   function desktopToken() {
     try { return sessionStorage.getItem('auraDesktopToken') || ''; } catch (err) { return ''; }
   }
-  const TOKEN = params.get('token') || desktopToken();
+  // Cast receiver page (CONTRACT §13): served at /c/<code> on the LAN listener.
+  // The code in the path is the token; the chrome is hidden by index.html and
+  // this page is a viewer only — it never POSTs settings.
+  const CAST_MATCH = /^\/c\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname || '');
+  const CAST = Boolean(CAST_MATCH);
+  const TOKEN = CAST ? CAST_MATCH[1] : (params.get('token') || desktopToken());
+  // Hard-blocker wording on a TV: the app's "accent-only fallback" describes
+  // the app backdrop, not a screen whose whole job is the visual.
+  const CAST_MESSAGES = {
+    webgl: 'This screen can’t run Aura — WebGL 2 is required.',
+    webglLoad: 'Aura’s visualizer library didn’t load on this screen — reload the page.',
+    webglInit: 'This screen’s browser couldn’t start Aura’s visualizer.',
+    capture: 'No system audio is available on the host — nothing to visualize.',
+    audio: 'This screen can’t run Aura — Web Audio is unavailable.',
+    token: 'Aura refused this screen’s link — open it again from the Cast panel.'
+  };
   const FORCE_NO_WEBGL = params.get('no-webgl') === '1';
   const FORCE_REDUCED = params.get('reduced-motion') === '1';
   const OVERLAY = params.get('overlay') === '1';
@@ -39,6 +54,10 @@
     // must stay transparent over the host window.
     document.documentElement.classList.add('aura-overlay');
     if (document.body) document.body.classList.add('aura-overlay');
+  }
+  if (CAST) {
+    document.documentElement.classList.add('aura-cast');
+    if (document.body) document.body.classList.add('aura-cast');
   }
 
   const MOODS = ['idle', 'thinking', 'tool', 'approval', 'error', 'streaming', 'done'];
@@ -154,6 +173,8 @@
     fpsCap: 30,
     degradeLevel: 0,
     goodStreak: 0,
+    floorSlowStreak: 0,
+    rotationsAtLevel: 0,
     perfLimited: false,
     degradedToFallback: false
   };
@@ -161,6 +182,13 @@
   const blockers = new Map(); // reason -> one-line message
   const frameTimes = [];
   const syncTimes = []; // render()+1px readPixels samples: real GPU-inclusive frame cost
+  // Spacing between delivered frames (rAF timestamp of one render to the next).
+  // render() returning quickly only proves the CPU side queued fast; a preset
+  // whose GPU work stalls presentation shows up here, not in frameTimes.
+  const frameGaps = [];
+  // Presets that could not hold the frame budget on this device at the lowest
+  // resolution. Automatic rotation keeps them out of its pool.
+  const slowPresets = new Set();
   const syncProbe = new Uint8Array(4);
   // The sync probe blocks until the GPU has actually drawn the frame, so it is
   // only worth paying while evaluateDegrade() still needs samples: a warm
@@ -169,7 +197,13 @@
   // never re-open it — a stall every few frames all evening was idle cost.
   const PROBE_WARM_MS = 10000;
   const PROBE_SPARSE_FRAMES = 120;
+  // Startup (shader compile, preset and pack parsing) is slow on every GPU and
+  // says nothing about steady-state cost; measurements are ignored and dropped
+  // for this long after the loop (re)starts.
+  const LOOP_SETTLE_MS = 5000;
   let probeWarmUntil = 0;
+  let perfGraceUntil = 0;
+  let perfGraceCleared = true;
 
   const dom = {};
   const audio = {
@@ -287,6 +321,7 @@
   }
 
   async function postControl(payload) {
+    if (CAST) return null; // a cast receiver is a viewer, never a remote
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
     try {
@@ -335,9 +370,11 @@
   }
 
   function applyVisualOpacity() {
-    const o = clamp(num(state.opacity, 0.75), 0, 1);
-    const scrim = scrimOpacityFor(o);
-    const boost = 1 / scrim; // keeps effective gradient alpha at today's level
+    // A TV has no chat behind the visual: cast mode paints at full strength
+    // and hides the scrim the opacity setting exists to balance.
+    const o = CAST ? 1 : clamp(num(state.opacity, 0.75), 0, 1);
+    const scrim = CAST ? 0 : scrimOpacityFor(o);
+    const boost = scrim > 0 ? 1 / scrim : 1; // keeps effective gradient alpha at today's level
     if (dom.canvas) {
       // Aura off keeps its old dimmed look (0.35 of the chosen opacity).
       const target = state.enabled ? o : o * 0.35;
@@ -408,8 +445,9 @@
     if (dom.root) dom.root.dataset.fallback = fallback ? '1' : '0';
     if (dom.canvas) {
       dom.canvas.style.visibility = fallback ? 'hidden' : 'visible';
+      const o = CAST ? 1 : state.opacity;
       dom.canvas.style.opacity = state.renderPaused ? '0'
-        : String(visibleOpacity(state.enabled ? state.opacity : state.opacity * 0.35));
+        : String(visibleOpacity(state.enabled ? o : o * 0.35));
     }
     if (dom.conn) {
       dom.conn.dataset.state = socket.state === 'connected' ? 'connected'
@@ -418,7 +456,20 @@
       if (label) label.textContent = socket.state;
     }
     if (fallback) {
-      showMessage(blockers.get(hard), 'warn');
+      // A TV is not the app backdrop: WebGL 2 is the whole product there, so
+      // the "accent-only fallback" wording would be a lie on a TV screen.
+      let text = blockers.get(hard);
+      if (CAST) {
+        if (hard === 'webgl') {
+          const detail = String(blockers.get('webgl') || '');
+          if (/library failed/i.test(detail)) text = CAST_MESSAGES.webglLoad;
+          else if (/could not start|context was lost/i.test(detail)) text = CAST_MESSAGES.webglInit;
+          else text = CAST_MESSAGES.webgl;
+        } else if (CAST_MESSAGES[hard]) {
+          text = CAST_MESSAGES[hard];
+        }
+      }
+      showMessage(text, 'warn');
     } else if (!state.enabled) {
       showMessage('Aura is off — the visualizer is paused.', 'info');
     } else if (state.captureNotice) {
@@ -811,7 +862,7 @@
         continue;
       }
       const script = document.createElement('script');
-      script.src = 'vendor/' + name + '.min.js';
+      script.src = '/vendor/' + name + '.min.js';
       script.async = true;
       script.onload = () => {
         extraPacks.loaded += 1;
@@ -868,7 +919,9 @@
 
   async function loadCatalog() {
     try {
-      const res = await fetchWithTimeout('presets.json', { headers: { Accept: 'application/json' } });
+      // Absolute: a cast receiver page lives at /c/<code>, where a relative
+      // presets.json would resolve under /c/ and 401.
+      const res = await fetchWithTimeout('/presets.json', { headers: { Accept: 'application/json' } });
       if (!res.ok) throw new Error('presets.json ' + res.status);
       const data = await res.json();
       const list = Array.isArray(data.presets) ? data.presets : [];
@@ -906,7 +959,11 @@
   function availableAllowedPresets() {
     const map = presetMap();
     if (!map) return [];
-    return allowedPresets().filter((p) => map[p.name]);
+    const all = allowedPresets().filter((p) => map[p.name]);
+    // Automatic picks skip presets this device already proved it cannot render
+    // smoothly, as long as anything else is available.
+    const fresh = all.filter((p) => !slowPresets.has(p.name));
+    return fresh.length ? fresh : all;
   }
 
   function pickPresetForFamily(family) {
@@ -957,6 +1014,14 @@
       state.presetName = name;
       state.presetFamily = meta ? meta.family : null;
       state.presetStrobe = meta ? meta.strobe : false;
+      // A different preset has a different GPU cost: the previous one's samples
+      // must not decide whether this one gets degraded. During the crossfade
+      // Butterchurn renders both presets, so that overlap is not this preset's
+      // cost either: ignore measurements until the blend has finished.
+      resetPerfSamples();
+      quality.floorSlowStreak = 0;
+      perfGraceUntil = Math.max(perfGraceUntil, now() + clamp(blend, 0, 8000) + 500);
+      perfGraceCleared = false;
       // anchor=false: a mood-driven choice, not the user's/server's selection —
       // the idle restore blends back to state.presetAnchor.
       if (anchor !== false) state.presetAnchor = name;
@@ -974,7 +1039,8 @@
   function moodPresetHousekeeping(changed) {
     if (!changed || !catalog.presets.length) return;
     if (mood.current === 'idle') {
-      if (state.presetAnchor && state.presetName !== state.presetAnchor) {
+      if (state.presetAnchor && !slowPresets.has(state.presetAnchor)
+          && state.presetName !== state.presetAnchor) {
         loadPresetByName(state.presetAnchor, MOOD_BLEND_MS + 800, false);
       }
       return;
@@ -1369,14 +1435,33 @@
     return s[Math.floor(s.length / 2)];
   }
 
+  function medianGapTime() {
+    if (frameGaps.length < 5) return 0;
+    const s = frameGaps.slice().sort((a, b) => a - b);
+    return s[Math.floor(s.length / 2)];
+  }
+
+  // Samples taken at another scale, frame budget or preset describe a different
+  // renderer. Keeping them makes the ladder judge the new step by the old cost,
+  // so one slow preset or a startup stall cascades all the way to the floor.
+  function resetPerfSamples() {
+    frameTimes.length = 0;
+    syncTimes.length = 0;
+    frameGaps.length = 0;
+  }
+
   function degradeLadder() {
     // Deeper software steps: SwiftShader can be several times slower than a GPU,
     // so shrinking the drawing buffer is the only lever that actually buys frames.
+    // Hardware GPUs keep the 30 fps budget at every rung: dropping resolution is
+    // smoother than dropping frame rate (a choppy 10 fps backdrop reads as broken
+    // on a TV). A preset that still cannot hold 30 fps at the floor is rotated
+    // off instead of stepping the frame rate further down.
     return quality.software
       ? [{ scale: 0.45, fps: 24 }, { scale: 0.34, fps: 20 }, { scale: 0.26, fps: 16 },
          { scale: 0.18, fps: 12 }, { scale: 0.12, fps: 8 }]
-      : [{ scale: 1, fps: 30 }, { scale: 0.75, fps: 24 }, { scale: 0.55, fps: 18 },
-         { scale: 0.4, fps: 14 }, { scale: 0.3, fps: 10 }];
+      : [{ scale: 1, fps: 30 }, { scale: 0.75, fps: 30 }, { scale: 0.55, fps: 30 },
+         { scale: 0.4, fps: 30 }, { scale: 0.3, fps: 30 }];
   }
 
   function applyQualityStep(level, userRequested) {
@@ -1385,24 +1470,62 @@
     quality.renderScale = ladder[quality.degradeLevel].scale;
     quality.fpsCap = ladder[quality.degradeLevel].fps;
     if (state.reducedMotion) quality.fpsCap = Math.min(quality.fpsCap, 30);
+    quality.floorSlowStreak = 0;
+    quality.rotationsAtLevel = 0;
+    resetPerfSamples();
     // Only a quality change the user asked for re-opens the dense probe
     // window (which also drops the old samples). The automatic ladder steps
-    // quietly and keeps its GPU samples: with sparse probes, clearing them
-    // would leave the ladder judging on CPU time alone for hundreds of frames,
-    // and a sample from the heavier step only makes it slower to step back up.
+    // quietly; the gap samples it relies on fill back up within one evaluation.
     if (userRequested === true) openProbeWarmWindow();
   }
 
+  // Swap to another preset when the current one is hopeless on this GPU and
+  // rotation is on. Returns true when a new preset was loaded. Bounded to two
+  // swaps per quality level: when every preset is this slow the resolution
+  // ladder must get a turn instead of the page spinning through presets.
+  function rotateAwayFromSlowPreset() {
+    if (!state.autoPreset || !viz) return false;
+    if (quality.rotationsAtLevel >= 2) return false;
+    const current = state.presetName;
+    if (typeof current !== 'string' || !current) return false;
+    slowPresets.add(current);
+    if (slowPresets.size > 32) slowPresets.delete(slowPresets.values().next().value);
+    const pool = availableAllowedPresets().filter((p) => p.name !== current);
+    let attempts = pool.length;
+    while (attempts-- > 0) {
+      const name = presetBag.draw(pool, current);
+      if (!name) break;
+      if (!loadPresetByName(name, 300, false)) continue;
+      // The rejected preset must not come back as the idle anchor.
+      if (state.presetAnchor === current) state.presetAnchor = name;
+      quality.rotationsAtLevel += 1;
+      resetPerfSamples();
+      return true;
+    }
+    return false;
+  }
+
   function evaluateDegrade() {
+    // Startup jank (shader compile, preset/pack parsing) is not steady-state
+    // cost: ignore it and keep the rings clear so it never informs a step.
+    if (now() < perfGraceUntil) {
+      resetPerfSamples();
+      return;
+    }
     // gl.finish() gives the real GPU-inclusive cost; render() alone returns before
-    // SwiftShader has drawn, which would hide a missed budget.
-    const p50 = Math.max(medianFrameTime(), medianSyncTime());
+    // SwiftShader has drawn, which would hide a missed budget. frameGaps catches
+    // the case where render() queues quickly but the GPU then stalls the next
+    // presentation (measured on Fire TV: 27 ms render, 230 ms between frames).
+    const p50 = Math.max(medianFrameTime(), medianSyncTime(), medianGapTime());
     if (!p50) return;
     const budget = 1000 / quality.fpsCap;
-    if (p50 <= budget * 1.6) {
+    const overBudget = p50 > budget * 1.6;
+    if (!overBudget) {
       // Sustained headroom: step back up toward the original quality. Without
       // this a transient stall would leave the backdrop permanently tiny.
       quality.goodStreak += 1;
+      quality.floorSlowStreak = 0;
+      quality.rotationsAtLevel = 0;
       if (quality.goodStreak >= 6 && quality.degradeLevel > 0) {
         quality.goodStreak = 0;
         quality.perfLimited = false;
@@ -1414,16 +1537,26 @@
       return;
     }
     quality.goodStreak = 0;
+    // At full resolution a preset more than 2x over budget (under 2/3 of the
+    // frame rate) is a bad fit for this GPU: reducing resolution would blur the
+    // picture for many steps before it recovered. Further down the ladder the
+    // reduced size is already the trade, so only a preset more than 4x over
+    // budget is swapped there. Rotation is bounded per level; if every preset
+    // is this slow the ladder gets its turn instead.
+    const hopeless = p50 > budget * (quality.degradeLevel === 0 ? 2 : 4);
+    if (hopeless && rotateAwayFromSlowPreset()) return;
     const ladder = degradeLadder();
     const next = Math.min(quality.degradeLevel + 1, ladder.length - 1);
     if (next === quality.degradeLevel) {
       // At the floor and still missing frames. Do NOT stop drawing: REVamp's
       // frame budget only skips frames, and a 4 fps backdrop still reacts to
       // music while a hidden canvas is indistinguishable from a frozen one.
+      quality.floorSlowStreak += 1;
+      if (quality.floorSlowStreak >= 2 && rotateAwayFromSlowPreset()) return;
       if (p50 > 260 && !quality.perfLimited) {
         quality.perfLimited = true;
         quality.degradedToFallback = true;
-        block('perf', 'Rendering is slow on this GPU — keeping a reduced frame rate.');
+        block('perf', 'Rendering is slow on this GPU — keeping a lighter version.');
       }
       return;
     }
@@ -1478,6 +1611,22 @@
       return;
     }
     renderErrorStreak = 0;
+    // The grace window ends between two evaluations (which run every 20
+    // frames): drop everything measured during startup or a crossfade once,
+    // before the first steady-state frame is recorded, or those samples would
+    // still reach the next evaluation.
+    if (!perfGraceCleared && now() >= perfGraceUntil) {
+      resetPerfSamples();
+      perfGraceCleared = true;
+    }
+    // Spacing from the previous delivered frame: a fast render() with a late
+    // next tick means the GPU stalled presentation (the fire-and-forget render
+    // queue hides that from frameTimes). Long gaps are pauses, not stalls.
+    const gap = lastRenderAt > 0 ? ts - lastRenderAt : 0;
+    if (gap > 0 && gap < 5000) {
+      frameGaps.push(gap);
+      if (frameGaps.length > 120) frameGaps.shift();
+    }
     lastRenderAt = ts;
     state.frames += 1;
     if (probeRecorder) {
@@ -1530,6 +1679,9 @@
     // decide anything. This and a user-requested quality change are the only
     // paths.
     openProbeWarmWindow();
+    perfGraceUntil = Math.max(perfGraceUntil, now() + LOOP_SETTLE_MS);
+    perfGraceCleared = false;
+    resetPerfSamples();
     rafId = requestAnimationFrame(loop);
   }
 
@@ -1941,29 +2093,43 @@
     }
     audio.ctx = ctx;
     audio.sampleRate = ctx.sampleRate;
-    try {
-      await ctx.audioWorklet.addModule('pcm-worklet.js');
-    } catch (e) {
-      recordError(e);
-      block('audio', 'Audio processing is unavailable — showing the accent-only fallback.');
-      return false;
+    // AudioWorklet exists only in a secure context (https:// or localhost). A
+    // cast receiver is plain http:// on the LAN, where it is undefined — and
+    // the visual never needs the worklet anyway: PCM drives Butterchurn from
+    // the ring buffer, and the worklet only carries a muted pass-through for
+    // the on-host audio path. Fall back to a silent gain node so the graph,
+    // Butterchurn and the motion mixer still have a connectable node.
+    let workletOk = !!(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function');
+    if (workletOk) {
+      try {
+        await ctx.audioWorklet.addModule('pcm-worklet.js');
+      } catch (e) {
+        recordError(e);
+        workletOk = false;
+      }
     }
     try {
-      const node = new AudioWorkletNode(ctx, 'aura-pcm', {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [1],
-        processorOptions: { maxQueueSamples: Math.round(ctx.sampleRate * 0.25) }
-      });
+      let node;
+      if (workletOk) {
+        node = new AudioWorkletNode(ctx, 'aura-pcm', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+          processorOptions: { maxQueueSamples: Math.round(ctx.sampleRate * 0.25) }
+        });
+        node.port.onmessage = (event) => {
+          const d = event.data || {};
+          if (d.type === 'stats') state.droppedFrames = Math.max(state.droppedFrames, d.droppedFrames || 0);
+        };
+      } else {
+        node = ctx.createGain();
+        node.gain.value = 0;
+      }
       // HARD RULE: the only path to the speakers goes through gain 0.
       const mute = ctx.createGain();
       mute.gain.value = 0;
       node.connect(mute);
       mute.connect(ctx.destination);
-      node.port.onmessage = (event) => {
-        const d = event.data || {};
-        if (d.type === 'stats') state.droppedFrames = Math.max(state.droppedFrames, d.droppedFrames || 0);
-      };
       audio.node = node;
       audio.mute = mute;
     } catch (e) {
@@ -2081,7 +2247,7 @@
     state.lastPcmSeq = frame.seq;
     if (!nearSilent) detectLocalOnset(samples);
     else fluxPrevRms = 0;
-    if (!audio.node || !audio.ctx) return;
+    if (!audio.node || !audio.ctx || !audio.node.port) return;
     const out = resampleMono(samples, frame.rate || 48000, audio.ctx.sampleRate || 48000, gain);
     try {
       audio.node.port.postMessage({ samples: out }, [out.buffer]);
@@ -2123,12 +2289,20 @@
         // activity rides along as `agent_mood`, so the agent gate still wakes.
         applyMood(ev.mood, num(ev.intensity, 0.6), num(ev.ttl_ms, 0), ev.agent_mood);
         break;
-      case 'preset':
+      case 'preset': {
         // auto_preset=false: rotation stops cleanly. A manual preset still
         // arrives through the config event and is applied there.
         if (!state.autoPreset) break;
-        loadPresetByName(ev.name, num(ev.blend_ms, num(activeProfile().blend_ms, 1200)));
+        let name = ev.name;
+        // A preset this device already could not hold the budget on is skipped
+        // for another automatic pick rather than stuttering through it again.
+        if (slowPresets.has(name)) {
+          const pool = availableAllowedPresets().filter((p) => p.name !== name);
+          name = pool.length ? presetBag.draw(pool, state.presetName) : null;
+        }
+        if (name) loadPresetByName(name, num(ev.blend_ms, num(activeProfile().blend_ms, 1200)));
         break;
+      }
       case 'config':
         applyConfig(ev);
         break;
@@ -2369,8 +2543,36 @@
     }
   }
 
+  // A page that loads while the server has paused capture (no listeners for
+  // 30 s) reads capture "none" at boot; connecting is what makes the server
+  // resume capture a moment later. If the config push for that resume is
+  // missed, the notice would stick — re-read the config a few times until it
+  // clears (bounded, and only while capture says none).
+  let captureRecheck = null;
+  let captureRecheckTries = 0;
+  function recheckCaptureSoon() {
+    if (captureRecheck !== null || !TOKEN) return;
+    captureRecheckTries = 0;
+    const tick = () => {
+      captureRecheck = null;
+      if (state.capture !== 'none' || captureRecheckTries >= 6) return;
+      captureRecheckTries += 1;
+      Promise.resolve(refreshConfig()).then(() => {
+        if (state.capture === 'none' && captureRecheckTries < 6) {
+          captureRecheck = setTimeout(tick, 800);
+        }
+      }).catch(() => {});
+    };
+    captureRecheck = setTimeout(tick, 600);
+  }
+
   function syncCaptureFallback(capture) {
     state.capture = capture;
+    if (capture === 'none') recheckCaptureSoon();
+    else if (captureRecheck !== null) {
+      clearTimeout(captureRecheck);
+      captureRecheck = null;
+    }
     if (capture === 'none' && state.motion !== 'music') {
       // No capture, but designs still move on the ambient source. This is an
       // informational notice, never a hard blocker: the canvas keeps drawing.
@@ -2477,6 +2679,7 @@
   }
 
   function bindControls() {
+    if (CAST) return; // no chrome on the cast page; nothing to bind
     if (dom.slider) {
       dom.slider.addEventListener('pointerdown', () => { draggingIntensity = true; });
       dom.slider.addEventListener('pointerup', () => { draggingIntensity = false; });
@@ -2563,6 +2766,26 @@
   // boot
   // ---------------------------------------------------------------------------
 
+  // A TV browser (Silk, a Cast page in a browser tab) often keeps its toolbar
+  // on screen. Fullscreen is allowed here — there is no chrome to preserve —
+  // so try on load and again on the first remote OK / click.
+  function setupCastFullscreen() {
+    if (!CAST) return;
+    const el = document.documentElement;
+    const request = () => {
+      try {
+        const fn = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (fn && !(document.fullscreenElement || document.webkitFullscreenElement)) {
+          const out = fn.call(el);
+          if (out && typeof out.catch === 'function') out.catch(() => {});
+        }
+      } catch (_) { /* not allowed: the browser keeps its chrome */ }
+    };
+    window.addEventListener('pointerdown', request, { passive: true });
+    window.addEventListener('keydown', request);
+    request();
+  }
+
   async function boot() {
     dom.root = document.getElementById('aura-root');
     dom.stage = document.getElementById('aura-stage');
@@ -2599,6 +2822,7 @@
       });
     }
 
+    setupCastFullscreen();
     bindControls();
     observeResize();
     resizeCanvas();
@@ -2696,6 +2920,7 @@
         accentPulse: state.accentPulse,
         autoPreset: state.autoPreset,
         overlay: OVERLAY,
+        cast: CAST,
         silent: state.renderPaused,
         canvasOpacity: dom.canvas ? dom.canvas.style.opacity : null,
         scrimOpacity: dom.scrim ? dom.scrim.style.opacity : null,
@@ -2724,7 +2949,8 @@
           degradedToFallback: quality.degradedToFallback,
           perfLimited: quality.perfLimited,
           frameMs: Math.round(medianFrameTime()),
-          syncMs: Math.round(medianSyncTime())
+          syncMs: Math.round(medianSyncTime()),
+          gapMs: Math.round(medianGapTime())
         },
         audio: {
           state: audio.ctx ? audio.ctx.state : null,
@@ -2783,6 +3009,8 @@
     _quality: quality,
     _frameTimes: frameTimes,
     _syncTimes: syncTimes,
+    _frameGaps: frameGaps,
+    _slowPresets: slowPresets,
     _blockers: blockers,
     hardBlocker,
     degradeLadder,

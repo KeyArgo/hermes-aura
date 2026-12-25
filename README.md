@@ -141,6 +141,44 @@ The pop-out needs Chrome or Chromium. If none is installed Aura says so plainly;
 it never touches your normal browsing session. If the Aura server restarts (or the app quits), the
 window is closed with it — a stale window could play audio nothing can control.
 
+## Cast to a TV
+
+Aura can show the visualiser on a second screen on your Wi-Fi with no video encoding: the TV runs the
+same page and the Mac keeps doing the listening.
+
+Open **Settings → Plugins → Aura** (or the Aura page) and find **Cast to a screen**.
+
+- **Fire TV**: turn on **ADB debugging** on the Fire TV (Settings → My Fire TV → Developer options),
+  install `adb` (Android platform-tools) on the Mac if you have not, and accept the debugging prompt
+  on the TV once. With the receiver on, click **Scan** and then **Cast** next to the Fire TV — it
+  opens Silk at the receiver URL. While casting, Aura holds the Fire TV awake (its sleep timer and
+  screensaver would otherwise blank the screen) and restores the TV's normal sleep setting on Stop.
+  Without ADB, type the URL
+  (`http://<your-mac>:<port>/c/<8-character code>`) into Silk yourself; you can pin it as a web app.
+  Silk keeps its toolbar on screen; the page tries fullscreen on the first click, which this Fire
+  TV build ignores.
+- **Chromecast and Cast displays**: with the receiver on, click **Scan**, then **Cast** next to the
+  screen. The screen opens the page through the DashCast receiver. **Stop** closes it (Fire TV goes
+  to the home screen).
+
+Fire TV discovery uses SSDP (Amazon's DIAL responder), not Google Cast, so Fire TVs appear in Scan
+as their own rows; sending requires ADB debugging enabled on the TV, and Aura only runs `adb connect`
+plus a fixed set of commands (`get-state`, `pm list packages`, `am start` the receiver URL in Silk,
+`input keyevent KEYCODE_HOME` for Stop).
+
+Cast is read-only by design: a screen showing Aura cannot change your settings or play anything, and
+the cast page has no controls. The receiver is off by default, binds an ephemeral port only while on,
+and needs the 8-character code for every data request. If the page never loads on the TV, your
+firewall may be blocking the receiver: allow Hermes (its Python process) on local networks.
+
+**What runs on the screen matters.** The page needs **WebGL 2**:
+
+- Fire TV (Silk), phones, tablets, computers: fine.
+- Lenovo Smart Display 10: fine (Butterchurn rendered non-black frames at ~25 fps at 960×540 with audio levels in a probe; Aura’s quality ladder lowers resolution if a preset needs it).
+- Original Chromecast dongles (Chrome 90 / Vivante GC1000) have only WebGL 1: the page opens and says
+  that the screen cannot run Aura instead of drawing. Casting to *audio-only* Cast devices (speakers,
+  clocks) is not offered.
+
 ## Control it by talking to Hermes
 
 Because the server is the remote, anything in the window can still be driven from the chat — no
@@ -278,6 +316,7 @@ cannot start, Aura shows an accent-only fallback.
 | Plex | Not built. A direct stream URL works; the server integration is not written. |
 | Playlists | Resolved by reading the public playlist page — no API key, no OAuth. Public and unlisted lists only; private/account lists need Google sign-in and are unsupported. |
 | Privacy | Audio is analysed in memory and never written or sent. No account, no telemetry. |
+| Cast | A second screen needs a browser with **WebGL 2** (Fire TV Silk, smart TVs, phones, Cast displays like the Lenovo Smart Display; original Chromecast dongles have only WebGL 1 and show a message). Cast devices need `pychromecast` (installed with the plugin); Fire TVs need `adb` on the Mac and ADB debugging on the TV; the receiver URL also works in any TV browser. |
 
 ---
 
